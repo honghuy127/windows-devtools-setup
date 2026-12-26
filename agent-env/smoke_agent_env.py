@@ -1,4 +1,9 @@
-"""Smoke test for the shared agent env: office, PDF, web parsing, (optionally) browser."""
+"""Smoke test for the shared agent environment.
+
+Checks imports, Office/PDF generation, Markdown conversion, web parsing and charts.
+Pass --browser for Playwright Chromium and --system-tools for LibreOffice, Pandoc
+and Tesseract OCR. Temporary test files are removed and failures return exit code 1.
+"""
 import sys, tempfile, pathlib, importlib
 
 # Runs with -I (ignores PYTHONUTF8) on machines with a non-UTF-8 code page: always print UTF-8.

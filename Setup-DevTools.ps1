@@ -1,11 +1,22 @@
 ﻿#Requires -Version 5.1
 #Requires -RunAsAdministrator
+<#
+Maintains the shared uv/Python foundation, permissions, cache configuration and selected machine-wide
+winget tools. Normally called by Install-DevTools.ps1, which opens the component selector.
+Use -ToolFamilies Development,Documents,AntigravityCLI to select winget families directly.
+-InstallBuildTools is separate from -ToolFamilies. An empty family list maintains the foundation only.
+-ShareCaches enables shared caches on the first setup. Existing cache modes cannot be changed in place.
+Latest available tool versions are resolved when setup runs. Current installations are reused.
+The kit is copied to C:\DevTools\setup.
+#>
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'WriterMembers',
     Justification = 'Used inside Initialize-WritersGroup via script scope.')]
 [CmdletBinding()]
 param(
     [switch]$ShareCaches,
     [switch]$SkipExtras,
+    [ValidateSet('Development', 'Documents', 'AntigravityCLI')]
+    [AllowEmptyCollection()][string[]]$ToolFamilies = @('Development', 'Documents', 'AntigravityCLI'),
     [switch]$InstallBuildTools,
     # Let standard users create symlinks (the Hugging Face cache needs them, otherwise files are duplicated).
     [switch]$EnableDeveloperMode,
@@ -22,40 +33,17 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest on PS 5.1 is very slow when showing progress
+. (Join-Path $PSScriptRoot 'Winget-Helpers.ps1')
+. (Join-Path $PSScriptRoot 'DevTools-Catalog.ps1')
 
 # ============================================================================
-# AGREED VERSIONS - edit only here. Never use 'latest'.
-#   uv hash: from uv-<target>.zip.sha256 on the release page of that exact version
-#            https://github.com/astral-sh/uv/releases/tag/<version>
-#   Python: pinned by MINOR ('3.13'). The patch is decided by the pinned uv version
-#           (uv 0.13.10 -> 3.13.18), so installs stay reproducible; bumping uv = security patch bump.
-#   Winget: '' = not pinned (warns). List versions: winget show --id <id> --versions
-#   Versions below were current on 2026-11-25.
+# Tools are resolved from their official release catalogs at run time. Python stays within the
+# minor version supported by agent-env/pyproject.toml, and uv resolves the latest compatible patch.
+# OCR language assets retain their verified model revisions independently of the Tesseract tool.
 # ============================================================================
 $Pinned = @{
-    Uv         = '0.13.10'
-    UvSha256   = @{
-        'x86_64-pc-windows-msvc'  = '297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683'
-        'aarch64-pc-windows-msvc' = 'f223bcd3fa010174ffeeb885cc1d5334bb81388640c65baa5b8b42b47017337e'
-    }
-    # 3.13: newest version for which every major library ships Windows wheels (TensorFlow 2.21 stops at 3.13;
-    # torch, numpy, scipy, pandas, onnxruntime, numba... all support it). 3.14/3.15 are not broad enough yet.
+    # Keep the interpreter series in sync with the agent environment's requires-python constraint.
     Python     = '3.13'
-    Winget     = [ordered]@{
-        'Git.Git'                    = '2.56.1'
-        'OpenJS.NodeJS.LTS'          = '26.13.1'
-        'Gyan.FFmpeg'                = '9.1'
-        'Kitware.CMake'              = '4.4.4'   # CMake 4 drops support for cmake_minimum_required < 3.5
-        'Ninja-build.Ninja'          = '1.13.2'
-        'BurntSushi.ripgrep.MSVC'    = '16.0.0'
-        'jqlang.jq'                  = '1.8.2'
-        'GitHub.cli'                 = '2.105.0'
-        'Microsoft.VisualStudioCode' = '1.146.0' # System (machine-wide) installer
-        # Documents / OCR for agents (used with the venv C:\DevTools\envs\agent)
-        'TheDocumentFoundation.LibreOffice' = '26.8.3.1'   # soffice --headless --convert-to pdf
-        'JohnMacFarlane.Pandoc'      = '3.14'
-        'tesseract-ocr.tesseract'    = '5.5.3'   # official build; UB-Mannheim has no machine-wide installer
-    }
     # Tesseract language data, pinned by repo + commit + SHA256 (repo tesseract-ocr/<Repo>).
     # Compared on 2026-11-25: Vietnamese is more accurate with standard (tessdata) than fast;
     # Japanese/Chinese are much better with fast. eng/jpn fast equal the files bundled by the installer.
@@ -73,8 +61,6 @@ $Pinned = @{
         @{ Lang = 'chi_tra';      Repo = 'tessdata_fast'; Sha256 = '529C5B5797D64B126065CD55F2BB4C7FD7B15790798091B1FF259941A829330B' }
         @{ Lang = 'chi_tra_vert'; Repo = 'tessdata_fast'; Sha256 = '1DF02A4B210E5C217B783819538B63E9DFE6904E2B5E53B62664F1B9F7A989D0' }
     )
-    BuildToolsId = 'Microsoft.VisualStudio.BuildTools'   # VS 2026; for 2022: Microsoft.VisualStudio.2022.BuildTools
-    BuildTools   = '18.12.1'
 }
 
 $root = 'C:\DevTools'
@@ -93,9 +79,11 @@ $BootstrapFiles = @('Setup-DevTools.ps1', 'Test-DevTools.ps1')
 $BootstrapDir = 'setup'
 # Kit contents (copied into $root\setup when the kit is run from somewhere else).
 $KitItems = @('Install-DevTools.ps1', 'Setup-DevTools.ps1', 'Install-AgentEnv.ps1', 'Install-AgentInstructions.ps1',
-    'Install-DesktopApps.ps1', 'Test-DevTools.ps1', 'agent-instructions.md', 'README.md', 'agent-env')
+    'Install-DesktopApps.ps1', 'Install-AntigravityApp.ps1', 'Winget-Helpers.ps1', 'DevTools-Catalog.ps1', 'DevTools-Removal.ps1', 'Uninstall-DevTools.ps1', 'Uninstall-UserTools.ps1', 'Test-DevTools.ps1', 'Test-CodexComputerUse.ps1', 'codex-runtime-check.py', 'agent-instructions.md', 'README.md', 'SECURITY.md', 'LICENSE', 'agent-env')
 # winget exit codes treated as success: 0, already installed (0x8A150061), no applicable upgrade (0x8A15002B).
 $WingetOkCodes = @(0, -1978335135, -1978335189)
+$resolvedWingetVersions = @{}
+if ($SkipExtras) { $ToolFamilies = @() }
 
 function Get-Sid([string]$Sid) { [System.Security.Principal.SecurityIdentifier]::new($Sid) }
 
@@ -179,13 +167,26 @@ function Initialize-WritersGroup {
     }
     $group.SID.Value
 }
-function Install-WingetPackage([string]$Exe, [string]$Id, [string]$Version, [string[]]$Extra = @()) {
+function Install-WingetPackage([string]$Exe, [string]$Id, [string[]]$Extra = @()) {
+    $installed = @(Get-WingetInstalledVersion $Exe $Id)
+    $target = Get-WingetCatalogVersion $Exe $Id
+    if ($target) { $resolvedWingetVersions[$Id] = $target }
+    elseif ($installed.Count) {
+        Write-Warning "Could not check the latest version of $Id. Keeping the installed package."
+        return $false
+    }
+    foreach ($current in $installed) {
+        if (Test-VersionAtLeast $current $target) {
+            Write-Host "$Id $current is already installed (latest: $target). Skipping installer."
+            return $true
+        }
+    }
     $wgArgs = @('install', '--id', $Id, '--exact', '--source', 'winget', '--scope', 'machine',
         '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-    if ($Version) { $wgArgs += @('--version', $Version) }
-    else { Write-Warning "$Id has no pinned version; installing latest." }
+    if ($target) { $wgArgs += @('--version', $target) }
     # Out-Host: keep winget output out of the function's return value (true/false).
-    & $Exe @($wgArgs + $Extra) | Out-Host
+    $wgArgs += $Extra
+    & $Exe @wgArgs | Out-Host
     if ($WingetOkCodes -notcontains $LASTEXITCODE) { Write-Warning "Check installation of $Id (exit $LASTEXITCODE)"; return $false }
     $true
 }
@@ -197,9 +198,7 @@ function Install-WingetPackage([string]$Exe, [string]$Id, [string]$Version, [str
 # A 32-bit process on 64-bit Windows sees x86 in PROCESSOR_ARCHITECTURE and the real value in PROCESSOR_ARCHITEW6432.
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 $target = switch ($arch) { 'AMD64' { 'x86_64-pc-windows-msvc' } 'ARM64' { 'aarch64-pc-windows-msvc' } default { throw "Unsupported architecture: $arch" } }
-if ($Pinned.Uv -notmatch '^\d+\.\d+\.\d+$') { throw "Set `$Pinned.Uv to the agreed uv version (current: '$($Pinned.Uv)')." }
-if ($Pinned.UvSha256[$target] -notmatch '^[0-9a-fA-F]{64}$') { throw "Set `$Pinned.UvSha256['$target'] to the SHA256 from uv-$target.zip.sha256 of release $($Pinned.Uv)." }
-if ($Pinned.Python -notmatch '^\d+\.\d+(\.\d+)?$') { throw "Set `$Pinned.Python to a minor ('3.13') or exact ('3.13.18') version (current: '$($Pinned.Python)')." }
+if ($Pinned.Python -notmatch '^\d+\.\d+$') { throw 'Configure a supported Python minor version.' }
 # Smart App Control blocks the unsigned python.exe (python-build-standalone) -> stop early, before any change.
 $sac = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
 if ($sac -eq 1) { throw 'Smart App Control is ON and will block the unsigned python.exe this setup installs. Turn it off (Windows Security > App & browser control > Smart App Control) and rerun.' }
@@ -212,14 +211,15 @@ if ($sac -eq 2) { Write-Warning 'Smart App Control is in evaluation mode; Window
 # Later runs: $root must be owned by Administrators/SYSTEM.
 # First run: only adopt an existing $root if it contains NOTHING but the setup kit.
 $adoptFiles = @()
+$previousState = $null
 if (Test-Path -LiteralPath $root) {
     $rootItem = Get-Item -LiteralPath $root -Force
     if (!$rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe root: $root" }
     if (Test-Path -LiteralPath $marker -PathType Leaf) {
         $owner = (Get-Acl -LiteralPath $root).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
         if ($owner -notin @($SidAdmins, $SidSystem)) { throw "$root has a marker but is owned by $owner, not Administrators. Possible tampering; inspect manually." }
-        $state = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
-        if ([bool]$state.ShareCaches -ne [bool]$ShareCaches) { throw "Existing setup has ShareCaches=$($state.ShareCaches). Do not switch cache mode in place; review/migrate caches manually." }
+        $previousState = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+        if ([bool]$previousState.ShareCaches -ne [bool]$ShareCaches) { throw "Existing setup has ShareCaches=$($previousState.ShareCaches). Do not switch cache mode in place; review/migrate caches manually." }
     } else {
         $isReparse = { param($i) [bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint) }
         $setupDir = Join-Path $root $BootstrapDir
@@ -252,6 +252,16 @@ foreach ($f in $adoptFiles) {
 }
 function Save-Marker([hashtable]$Extra = @{}) {
     $data = [ordered]@{ ShareCaches = [bool]$ShareCaches; WritersMode = $(if ($ShareCaches) { $Writers } else { '' }); WritersGroup = $(if ($ShareCaches) { $WritersGroup } else { '' }); WritersSid = $writerSid }
+    # Preserve the state of families installed in previous runs when they are not selected today.
+    $data['AgentInstructions'] = $false
+    if ($previousState) {
+        foreach ($name in @('UvVersion', 'PythonVersion', 'ToolFamilies', 'AntigravityCliVersion', 'AgentInstructions', 'CoreInstalled')) {
+            if ($previousState.PSObject.Properties[$name]) { $data[$name] = $previousState.$name }
+        }
+        if (!$previousState.PSObject.Properties['AgentInstructions']) {
+            $data['AgentInstructions'] = Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'ClaudeCode\CLAUDE.md')
+        }
+    }
     foreach ($k in $Extra.Keys) { $data[$k] = $Extra[$k] }
     $data | ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
 }
@@ -291,20 +301,45 @@ foreach ($name in $cacheDirs.Keys) { New-DevDir (Join-Path $cache $name) $writer
 New-DevDir (Join-Path $root 'models') $writerSid
 
 # ---------------------------------------------------------------------------
-# 2. uv: download the pinned version, verify SHA256
+# 2. uv: resolve the latest stable release and verify the selected archive's SHA256
 # ---------------------------------------------------------------------------
 $uvStamp = Join-Path $bin 'uv.version'
 $installedUv = ''
 if (Test-Path -LiteralPath $uvStamp) { $installedUv = (Get-Content -LiteralPath $uvStamp -Raw).Trim() }
-if (!(Test-Path -LiteralPath $uv) -or $installedUv -ne $Pinned.Uv) {
+$uvOut = ''
+$uvPattern = '^uv (?<version>\d+\.\d+\.\d+)(\s|$)'
+if ((Test-Path -LiteralPath $uv -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $bin 'uvx.exe') -PathType Leaf)) {
+    try { $uvOut = Get-CheckedOutput $uv @('--version') } catch { Write-Warning 'Existing uv could not be verified.' }
+}
+$uvCurrent = if ($uvOut -match $uvPattern) { $Matches.version }
+$release = $null
+$uvLatest = $null
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $release = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/astral-sh/uv/releases/latest' -UserAgent 'windows-devtools-setup' -Headers @{ Accept = 'application/vnd.github+json' } -TimeoutSec 30
+    if ($release.tag_name -notmatch '^v?(\d+\.\d+\.\d+)$') { throw "Unexpected uv release tag: $($release.tag_name)" }
+    $uvLatest = $Matches[1]
+} catch {
+    if (!$uvCurrent) { throw "Could not resolve the latest uv release: $($_.Exception.Message)" }
+    Write-Warning "Could not check the latest uv release. Keeping uv $uvCurrent. $($_.Exception.Message)"
+}
+if ($uvLatest -and !(Test-VersionAtLeast $uvCurrent $uvLatest)) {
     $tmp = Join-Path $root ('install-' + [guid]::NewGuid().ToString('N'))
     New-DevDir $tmp
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $assetName = "uv-$target.zip"
+        $asset = @($release.assets | Where-Object name -eq $assetName) | Select-Object -First 1
+        if (!$asset) { throw "Latest uv release has no installer for $target." }
+        $url = "https://github.com/astral-sh/uv/releases/download/$($release.tag_name)/$assetName"
+        $expectedHash = if ($asset.digest -match '^sha256:([0-9a-fA-F]{64})$') { $Matches[1] } else {
+            $checksum = (Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256").Content
+            if ($checksum -notmatch '(?m)^\s*([0-9a-fA-F]{64})(\s|$)') { throw 'Invalid uv release SHA256 checksum.' }
+            $Matches[1]
+        }
         $zip = Join-Path $tmp 'uv.zip'
-        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/astral-sh/uv/releases/download/$($Pinned.Uv)/uv-$target.zip" -OutFile $zip
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
         $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-        if ($hash -ne $Pinned.UvSha256[$target].ToUpperInvariant()) { throw "uv archive SHA256 mismatch: got $hash" }
+        if ($hash -ne $expectedHash) { throw "uv archive SHA256 mismatch: got $hash" }
         Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'expanded')
         foreach ($exe in @('uv.exe', 'uvx.exe', 'uvw.exe')) {
             $file = Get-ChildItem (Join-Path $tmp 'expanded') -Filter $exe -Recurse -File | Select-Object -First 1
@@ -314,11 +349,15 @@ if (!(Test-Path -LiteralPath $uv) -or $installedUv -ne $Pinned.Uv) {
             }
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $bin $exe) -Force
         }
-        Set-Content -LiteralPath $uvStamp -Value $Pinned.Uv -Encoding ASCII
     } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
+    $uvOut = Get-CheckedOutput $uv @('--version')
+} else {
+    Write-Host "uv $uvCurrent is already installed. Skipping download."
 }
-$uvOut = Get-CheckedOutput $uv @('--version')
-if ($uvOut -notmatch ('^uv ' + [regex]::Escape($Pinned.Uv) + '(\s|$)')) { throw "Unexpected uv version: $uvOut" }
+if ($uvOut -notmatch $uvPattern) { throw "Unexpected uv version: $uvOut" }
+$uvVersion = $Matches.version
+if ($uvLatest -and !(Test-VersionAtLeast $uvVersion $uvLatest)) { throw "uv $uvVersion is older than the resolved release $uvLatest." }
+if ($installedUv -ne $uvVersion) { Set-Content -LiteralPath $uvStamp -Value $uvVersion -Encoding ASCII }
 Write-Host $uvOut
 
 # ---------------------------------------------------------------------------
@@ -344,16 +383,32 @@ $env:UV_CACHE_DIR = $adminCache
 $env:UV_PYTHON_CACHE_DIR = $adminCache
 $env:UV_PYTHON_DOWNLOADS = 'manual'
 try {
-    # Resolve '3.13' to the exact patch the pinned uv knows; otherwise uv treats an older 3.13.x
-    # already installed as good enough and never bumps the patch when uv is upgraded.
+    # Resolve the newest compatible patch from the uv download catalog.
     $json = (& $uv --no-config python list $Pinned.Python --only-downloads --output-format json | Out-String)
     if ($LASTEXITCODE -ne 0) { throw "uv python list failed (exit $LASTEXITCODE)" }
     # Parentheses: on PS 5.1 ConvertFrom-Json emits a JSON array as ONE object; this enumerates it.
     $downloads = @(($json | ConvertFrom-Json) | Where-Object { $_.implementation -eq 'cpython' -and $_.variant -eq 'default' })
-    if (!$downloads.Count) { throw "uv $($Pinned.Uv) has no CPython download matching $($Pinned.Python)" }
-    $pythonResolved = $downloads[0].version
+    if (!$downloads.Count) { throw "uv $uvVersion has no CPython download matching $($Pinned.Python)" }
+    $pythonResolved = ($downloads | Sort-Object { [version]$_.version } -Descending | Select-Object -First 1).version
     Write-Host "Python $($Pinned.Python) -> $pythonResolved"
-    Invoke-Checked $uv @('--no-config', 'python', 'install', $pythonResolved, '--default')
+    $pythonReady = $true
+    $existingPythonVersion = $null
+    foreach ($alias in @('python.exe', 'python3.exe')) {
+        $exe = Join-Path $bin $alias
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $pythonReady = $false; break }
+        try {
+            $details = (Get-CheckedOutput $exe @('-I', '-c', 'import sys; print(".".join(map(str,sys.version_info[:3]))); print(sys.base_prefix)')) -split '\r?\n'
+            if ($details.Count -ne 2 -or $details[0] -notlike "$($Pinned.Python).*" -or
+                !(Test-VersionAtLeast $details[0] $pythonResolved) -or $details[1] -notlike "$python\*" -or
+                ($existingPythonVersion -and $details[0] -ne $existingPythonVersion)) { $pythonReady = $false; break }
+            $existingPythonVersion = $details[0]
+        } catch { $pythonReady = $false; break }
+    }
+    if ($pythonReady) {
+        $pythonResolved = $existingPythonVersion
+        Write-Host "Python $pythonResolved is already installed. Skipping installer."
+    }
+    else { Invoke-Checked $uv @('--no-config', 'python', 'install', $pythonResolved, '--default') }
 } finally {
     $env:UV_PYTHON_DOWNLOADS = 'never'
     Remove-Item Env:UV_PYTHON_CACHE_DIR -ErrorAction SilentlyContinue
@@ -398,22 +453,28 @@ if ($ShareCaches -and !$devMode) { Write-Warning 'Developer Mode is off: Hugging
 # 7. Extra tools via winget (machine scope)
 # ---------------------------------------------------------------------------
 $failed = @()
-if (!$SkipExtras -or $InstallBuildTools) {
+if ($ToolFamilies.Count -or $InstallBuildTools) {
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
     if (!$winget) { Write-Warning 'winget not found; install/update App Installer and rerun for extras.'; $failed += 'winget' }
     else {
-        if (!$SkipExtras) {
-            foreach ($id in $Pinned.Winget.Keys) {
-                if (!(Install-WingetPackage $winget.Source $id $Pinned.Winget[$id])) { $failed += $id }
+        Update-WingetCatalog $winget.Source
+        foreach ($family in $ToolFamilies) {
+            foreach ($id in $DevToolsWinget[$family]) {
+                if (!(Install-WingetPackage $winget.Source $id)) { $failed += $id }
             }
-            # The System VS Code auto-updates and would drift from the agreed version -> disable via machine policy.
-            # To upgrade: change the version in $Pinned and rerun.
+        }
+        if ($ToolFamilies -contains 'Development') {
+            # The shared System VS Code is updated by rerunning the machine-wide setup.
             $vscodePolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\VSCode'
             if (!(Test-Path -LiteralPath $vscodePolicy)) { New-Item -Path $vscodePolicy -Force | Out-Null }
             New-ItemProperty -Path $vscodePolicy -Name 'UpdateMode' -PropertyType String -Value 'none' -Force | Out-Null
         }
+        if ($ToolFamilies -contains 'AntigravityCLI') {
+            # The shared agy executable is updated by rerunning setup.
+            Set-MachineVar 'AGY_CLI_DISABLE_AUTO_UPDATE' 'true'
+        }
         if ($InstallBuildTools) {
-            $ok = Install-WingetPackage $winget.Source $Pinned.BuildToolsId $Pinned.BuildTools @('--override', '--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
+            $ok = Install-WingetPackage $winget.Source $DevToolsBuildToolsId @('--override', '--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
             if (!$ok) { $failed += 'Visual Studio Build Tools' }
         }
     }
@@ -422,37 +483,39 @@ if (!$SkipExtras -or $InstallBuildTools) {
 # ---------------------------------------------------------------------------
 # 7b. PATH for tools whose installers don't add it; OCR language data
 # ---------------------------------------------------------------------------
-foreach ($dir in @((Join-Path $env:ProgramFiles 'LibreOffice\program'), (Join-Path $env:ProgramFiles 'Pandoc'), (Join-Path $env:ProgramFiles 'Tesseract-OCR'))) {
-    if (Test-Path -LiteralPath $dir) { Add-MachinePath $dir }
-}
-$tessdata = Join-Path $env:ProgramFiles 'Tesseract-OCR\tessdata'
-if (Test-Path -LiteralPath $tessdata) {
-    foreach ($t in $Pinned.Tessdata) {
-        $lang = $t.Lang
-        $file = Join-Path $tessdata "$lang.traineddata"
-        $want = $t.Sha256
-        $url = "https://raw.githubusercontent.com/tesseract-ocr/$($t.Repo)/$($Pinned.TessdataCommits[$t.Repo])/$lang.traineddata"
-        if ((Test-Path -LiteralPath $file) -and ((Get-FileHash -LiteralPath $file).Hash -eq $want)) { continue }
-        $tmp = "$file.download"
-        try {
-            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp
-            if ((Get-FileHash -LiteralPath $tmp).Hash -ne $want) { throw "SHA256 mismatch" }
-            Move-Item -LiteralPath $tmp -Destination $file -Force
-            Write-Host "Installed Tesseract language data: $lang"
-        } catch {
-            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-            Write-Warning "Tesseract language data '$lang' not installed: $($_.Exception.Message)"; $failed += "tessdata-$lang"
-        }
+if ($ToolFamilies -contains 'Documents') {
+    foreach ($dir in @((Join-Path $env:ProgramFiles 'LibreOffice\program'), (Join-Path $env:ProgramFiles 'Pandoc'), (Join-Path $env:ProgramFiles 'Tesseract-OCR'))) {
+        if (Test-Path -LiteralPath $dir) { Add-MachinePath $dir }
     }
-} elseif (!$SkipExtras) {
-    Write-Warning 'Tesseract not found; skipped language data.'; $failed += 'tessdata'
+    $tessdata = Join-Path $env:ProgramFiles 'Tesseract-OCR\tessdata'
+    if (Test-Path -LiteralPath $tessdata) {
+        foreach ($t in $Pinned.Tessdata) {
+            $lang = $t.Lang
+            $file = Join-Path $tessdata "$lang.traineddata"
+            $want = $t.Sha256
+            $url = "https://raw.githubusercontent.com/tesseract-ocr/$($t.Repo)/$($Pinned.TessdataCommits[$t.Repo])/$lang.traineddata"
+            if ((Test-Path -LiteralPath $file) -and ((Get-FileHash -LiteralPath $file).Hash -eq $want)) { continue }
+            $tmp = "$file.download"
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp
+                if ((Get-FileHash -LiteralPath $tmp).Hash -ne $want) { throw "SHA256 mismatch" }
+                Move-Item -LiteralPath $tmp -Destination $file -Force
+                Write-Host "Installed Tesseract language data: $lang"
+            } catch {
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                Write-Warning "Tesseract language data '$lang' not installed: $($_.Exception.Message)"; $failed += "tessdata-$lang"
+            }
+        }
+    } else {
+        Write-Warning 'Tesseract not found; skipped language data.'; $failed += 'tessdata'
+    }
 }
 
 # ---------------------------------------------------------------------------
 # 8. System-level Git config (applies to every user and agent)
 # ---------------------------------------------------------------------------
 $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
-if (Test-Path -LiteralPath $git) {
+if (($ToolFamilies -contains 'Development' -or $GitAutoCrlf -or $SharedRepoRoots.Count) -and (Test-Path -LiteralPath $git)) {
     Invoke-Checked $git @('config', '--system', 'core.longpaths', 'true')
     if ($GitAutoCrlf) { Invoke-Checked $git @('config', '--system', 'core.autocrlf', $GitAutoCrlf) }
     $safeDirs = @(& $git config --system --get-all safe.directory 2>$null)
@@ -464,12 +527,27 @@ if (Test-Path -LiteralPath $git) {
             Write-Host "git safe.directory += $pattern"
         }
     }
-} elseif (!$SkipExtras) {
+} elseif ($ToolFamilies -contains 'Development' -or $GitAutoCrlf -or $SharedRepoRoots.Count) {
     Write-Warning 'git.exe not found; skipped system git config.'
     $failed += 'git config'
 }
 
-Save-Marker @{ UvVersion = $Pinned.Uv; PythonVersion = $pythonResolved }
+$managedFamilies = @($previousState.ToolFamilies | Where-Object { $_ })
+if ($previousState -and !$previousState.PSObject.Properties['ToolFamilies']) {
+    # Migrate the old marker, which only tracked core and Antigravity CLI versions.
+    if (Test-Path -LiteralPath $git) { $managedFamilies += 'Development' }
+    if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Tesseract-OCR\tessdata')) { $managedFamilies += 'Documents' }
+    if ($previousState.AntigravityCliVersion) { $managedFamilies += 'AntigravityCLI' }
+}
+$managedFamilies += $ToolFamilies
+if ($InstallBuildTools) { $managedFamilies += 'BuildTools' }
+$markerUpdates = @{
+    UvVersion = $uvVersion; PythonVersion = $pythonResolved
+    ToolFamilies = @($managedFamilies | Sort-Object -Unique)
+    CoreInstalled = $true
+}
+if ($resolvedWingetVersions.ContainsKey('Google.AntigravityCLI')) { $markerUpdates['AntigravityCliVersion'] = $resolvedWingetVersions['Google.AntigravityCLI'] }
+Save-Marker $markerUpdates
 Write-Host 'Core setup complete. Every user must sign out/in (and restart agents such as Codex) to pick up environment variables and group membership.'
 if ($failed.Count) { Write-Warning ('Extras requiring verification: ' + ($failed -join ', ')) }
 Write-Host 'Run Test-DevTools.ps1 in a NON-elevated PowerShell for each account.'

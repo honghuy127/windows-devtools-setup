@@ -1,18 +1,18 @@
 ﻿#Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
-Install/update the shared Python venv for AI agents & users at C:\DevTools\envs\agent.
-  - Packages: agent-env\pyproject.toml; versions locked in agent-env\uv.lock (with hashes).
-  - Only admins can write the venv; every user/agent can read & run it.
-  - Playwright's Chromium goes into the shared cache (PLAYWRIGHT_BROWSERS_PATH).
-  - Entry points: DEVTOOLS_AGENT_PYTHON variable, agent-python command (cmd/PowerShell/Git Bash).
-Safe to rerun; by default installs EXACTLY what uv.lock says.
-  -Relock  : after adding/removing packages in pyproject.toml (keeps current versions of the others)
-  -Upgrade : upgrade every package to the latest compatible version (updates uv.lock)
-By default this venv is the machine's DEFAULT python: envs\agent\Scripts sits right before C:\DevTools\bin
-in Machine PATH, so `python`/`python3` have all packages. Per-project venvs (uv run,
-an activated .venv) still take precedence as usual.
-  -NoDefault : remove the venv from PATH (python = bare interpreter; use agent-python for the venv)
+Installs or updates the read-only shared Python venv at C:\DevTools\envs\agent using agent-env\uv.lock.
+Run as administrator from C:\DevTools\setup, normally through Install-DevTools.ps1. Matching
+environments and complete browser caches are reused. The agent-python command and
+DEVTOOLS_AGENT_PYTHON variable provide an explicit entry point into the shared environment.
+
+By default python/python3 use the shared agent venv. Activated project environments still take precedence.
+-NoDefault removes the shared venv from PATH while retaining agent-python.
+-SkipBrowser skips Chromium installation. With private caches, users manage their own browser downloads.
+-Relock updates the installed kit's lockfile after dependency edits.
+-Upgrade refreshes the installed kit's lockfile to the latest compatible packages.
+For repository changes, maintain agent-env\pyproject.toml and agent-env\uv.lock in the source checkout
+and refresh the kit by running the main installer. See README.md.
 #>
 [CmdletBinding()]
 param(
@@ -39,6 +39,36 @@ $SidSystem = 'S-1-5-18'
 function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     & $Exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
+}
+function Test-AgentEnvCurrent([string[]]$SyncArgs) {
+    if (!(Test-Path -LiteralPath $agentPy -PathType Leaf)) { return $false }
+    # --check compares the real environment against uv.lock without modifying it.
+    $ErrorActionPreference = 'Continue'
+    $checkArgs = $SyncArgs + '--check'
+    $null = & $uv @checkArgs 2>&1
+    return ($LASTEXITCODE -eq 0)
+}
+function Test-PlaywrightCache([string]$Browsers) {
+    # A Playwright installation must be registered in the cache so its browser revisions are retained.
+    $driver = Join-Path $envDir 'Lib\site-packages\playwright\driver\package'
+    $links = Join-Path $Browsers '.links'
+    $registered = @(Get-ChildItem -LiteralPath $links -File -ErrorAction SilentlyContinue | Where-Object {
+            $path = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+            $path -and $path.Trim() -ieq $driver
+        })
+    if (!$registered.Count) { return $false }
+
+    # Ask this exact Playwright release which Chromium, headless shell and support binaries it needs.
+    $ErrorActionPreference = 'Continue'
+    $plan = (& $agentPy -I -m playwright install --dry-run chromium 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $locations = [regex]::Matches($plan, '(?m)^[ \t]*Install location:[ \t]*(?<path>[^\r\n]+)')
+    if (!$locations.Count) { return $false }
+    foreach ($location in $locations) {
+        $dir = $location.Groups['path'].Value.Trim()
+        if ($dir -eq '<system>' -or !(Test-Path -LiteralPath (Join-Path $dir 'INSTALLATION_COMPLETE') -PathType Leaf)) { return $false }
+    }
+    return $true
 }
 function Set-MachineVar([string]$Name, [string]$Value) {
     [Environment]::SetEnvironmentVariable($Name, $Value, 'Machine')
@@ -94,14 +124,20 @@ foreach ($n in 'UV_CACHE_DIR', 'UV_PROJECT_ENVIRONMENT', 'UV_LINK_MODE', 'UV_COM
 $env:UV_CACHE_DIR = $adminCache
 $env:UV_PROJECT_ENVIRONMENT = $envDir
 $env:UV_LINK_MODE = 'copy'
-$env:UV_COMPILE_BYTECODE = '1'
+$env:UV_COMPILE_BYTECODE = '0'
 $env:UV_PYTHON_DOWNLOADS = 'never'
 Push-Location -LiteralPath $project
 try {
     if ($Upgrade) { Invoke-Checked $uv @('--no-config', 'lock', '--upgrade', '--python', $pythonMinor) }
     elseif ($Relock) { Invoke-Checked $uv @('--no-config', 'lock', '--python', $pythonMinor) }
     # --frozen: install exactly uv.lock (hashes verified); exact sync by default: removes packages not in the lock.
-    Invoke-Checked $uv @('--no-config', 'sync', '--frozen', '--no-install-project', '--python', $pythonMinor)
+    $syncArgs = @('--no-config', 'sync', '--frozen', '--no-install-project', '--python', $state.PythonVersion)
+    $agentEnvCurrent = Test-AgentEnvCurrent $syncArgs
+    if ($agentEnvCurrent) { Write-Host 'Agent Python environment already matches uv.lock. Skipping package installation.' }
+    else {
+        $env:UV_COMPILE_BYTECODE = '1'
+        Invoke-Checked $uv $syncArgs
+    }
 } finally {
     Pop-Location
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') }
@@ -118,7 +154,8 @@ if (!$SkipBrowser) {
         Write-Warning 'PLAYWRIGHT_BROWSERS_PATH is not set machine-wide (Setup without -ShareCaches); skipping browser install. Each user runs: agent-python -m playwright install chromium'
     } else {
         $env:PLAYWRIGHT_BROWSERS_PATH = $browsers
-        Invoke-Checked $agentPy @('-I', '-m', 'playwright', 'install', 'chromium')
+        if ($agentEnvCurrent -and (Test-PlaywrightCache $browsers)) { Write-Host 'Playwright Chromium and support binaries are already installed. Skipping browser installer.' }
+        else { Invoke-Checked $agentPy @('-I', '-m', 'playwright', 'install', 'chromium') }
     }
 }
 

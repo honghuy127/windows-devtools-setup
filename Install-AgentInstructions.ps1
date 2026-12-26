@@ -1,14 +1,15 @@
 ﻿#Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
-Puts the shared-environment instructions (agent-instructions.md) into:
-  - Claude Code: C:\Program Files\ClaudeCode\CLAUDE.md (managed policy, applies to ALL users)
-  - Codex: each user's ~\.codex\AGENTS.md (Codex has no machine-wide file). Default: EVERY profile
-    on the machine that has used Codex (has a .codex folder) - local, domain or Microsoft/Azure AD. Rerun when
-    a new user starts using Codex, or pass -Users to target specific users (creates .codex if missing).
-    If a user has a non-empty AGENTS.override.md, the block goes there (Codex reads only that file).
-Content lives in a BEGIN/END block; reruns replace only that block and keep the user's own text.
-  -Remove : remove the block from all of the files above.
+Distributes agent-instructions.md as a managed BEGIN/END block while preserving personal text.
+Run as administrator from C:\DevTools\setup, normally through Install-DevTools.ps1.
+
+Claude Code always receives its machine-wide C:\Program Files\ClaudeCode\CLAUDE.md block.
+Codex receives AGENTS.md (or a non-empty AGENTS.override.md) in existing .codex profiles.
+Antigravity App and CLI receive .gemini\GEMINI.md in existing profiles.
+-Users limits the per-user changes to named accounts and creates their configuration folders if needed.
+Rerun for profiles created later. -Remove removes the managed block from the selected files.
+Use Uninstall-DevTools.ps1 -Components AgentInstructions for the full removal workflow.
 #>
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Remove',
     Justification = 'Used inside Update-Block via script scope.')]
@@ -71,14 +72,32 @@ if ($Users.Count) {
             if ($match.Count) { $match } else { Write-Warning "No profile for '$u' (never signed in?); skipped." }
         })
 } else {
-    $targets = @($profiles | Where-Object { Test-Path -LiteralPath (Join-Path $_.Path '.codex') -ErrorAction SilentlyContinue })
-    if (!$targets.Count) { Write-Host 'No user profile has a .codex folder yet; Codex AGENTS.md skipped (rerun later or pass -Users).' }
+    $targets = $profiles
 }
-foreach ($p in $targets) {
+$codexTargets = @($targets | Where-Object { $Users.Count -or (Test-Path -LiteralPath (Join-Path $_.Path '.codex') -ErrorAction SilentlyContinue) })
+if (!$codexTargets.Count) { Write-Host 'No matching user profile has a .codex folder yet; Codex AGENTS.md skipped (rerun later or pass -Users).' }
+foreach ($p in $codexTargets) {
     $codexHome = Join-Path $p.Path '.codex'
     $override = Join-Path $codexHome 'AGENTS.override.md'
     $target = Join-Path $codexHome 'AGENTS.md'
     if ((Test-Path -LiteralPath $override) -and ((Get-Item -LiteralPath $override).Length -gt 0)) { $target = $override }
     Update-Block $target
 }
-Write-Host 'Done. New Claude Code / Codex sessions pick this up automatically (restart running sessions).'
+
+# Antigravity App and CLI share the global GEMINI.md file.
+foreach ($p in $targets) {
+    $geminiDir = Join-Path $p.Path '.gemini'
+    $target = Join-Path $geminiDir 'GEMINI.md'
+    $linked = @($p.Path, $geminiDir, $target, "$target.bak") | Where-Object {
+        (Test-Path -LiteralPath $_) -and ((Get-Item -LiteralPath $_ -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    }
+    if ($linked) { Write-Warning "Skipping linked Antigravity instructions path: $($linked -join ', ')"; continue }
+    Update-Block $target
+}
+$stateFile = 'C:\DevTools\.devtools-managed'
+if ((Test-Path -LiteralPath $stateFile) -and (!$Remove -or !$Users.Count)) {
+    $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
+    $state | Add-Member -NotePropertyName AgentInstructions -NotePropertyValue (!$Remove) -Force
+    $state | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $stateFile -Encoding UTF8
+}
+Write-Host 'Done. New Claude Code / Codex / Antigravity sessions pick this up automatically (restart running sessions).'

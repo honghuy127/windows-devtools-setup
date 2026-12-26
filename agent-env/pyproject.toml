@@ -1,6 +1,8 @@
-# Shared venv for AI agents & users: C:\DevTools\envs\agent
-# Install/update: C:\DevTools\setup\Install-AgentEnv.ps1 (admin). To add/remove packages, edit the list
-# below, then run that script with -Relock (keeps current versions of the others) or -Upgrade (bumps all).
+# Shared venv for AI agents and users at C:\DevTools\envs\agent.
+# Maintain this file and uv.lock in the repository. After editing dependencies, run:
+#   uv lock --project agent-env --python 3.13
+# Add --upgrade to update existing locked dependencies too. Deploy with Install-DevTools.ps1
+# -Components AgentEnv as administrator. It refreshes the kit and syncs the shared environment.
 [project]
 name = "devtools-agent-env"
 version = "1.0.0"

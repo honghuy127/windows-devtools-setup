@@ -1,135 +1,242 @@
-# windows-devtools-setup
+# Windows DevTools Setup
 
 [![CI](https://github.com/honghuy127/windows-devtools-setup/actions/workflows/ci.yml/badge.svg)](https://github.com/honghuy127/windows-devtools-setup/actions/workflows/ci.yml)
 
-A few PowerShell scripts that give a Windows machine one shared development environment, used by
-everyone who logs into it — people and AI coding agents alike.
+Set up a Windows workstation for software development, document processing and AI coding agents in one go. Choose what you need in a checkbox window, and let the installer handle the rest.
 
-## Why
+If several people or agents use the same machine, they can share Python, development tools, browser downloads and model caches. Each account keeps its own projects, sign-ins and app settings.
 
-On a machine shared by several people who all run Claude Code or Codex, things get messy fast.
-Every account ends up with its own Python, its own copy of the same packages, its own Playwright
-browsers and model downloads. Agents `pip install` into whatever interpreter they find first, and
-before long nobody is sure which version of anything is actually being used — while the disk
-quietly fills up.
+[Get started](#get-started) · [Update tools](#install-a-missing-tool-or-update-your-setup) · [Uninstall](#uninstall-tools) · [Troubleshooting](#troubleshooting)
 
-So instead of letting each account build its own toolchain, these scripts install a single one
-for the whole machine, pin every version, and make sure every user and agent picks it up
-automatically.
+## Get started
 
-## What you end up with
+You need Windows 10 or 11, an administrator account, [WinGet](https://learn.microsoft.com/windows/package-manager/winget/) (included with App Installer), and internet access for downloads. The kit supports x64 and ARM64, provided the selected packages have compatible installers.
 
-Everything lives under `C:\DevTools` and is read-only for normal users:
-
-- **Python 3.13 via [uv](https://github.com/astral-sh/uv).** The default `python` is a shared venv
-  that already has the packages agents keep reaching for: Word, Excel and PowerPoint libraries,
-  PDF tools, OCR, Playwright with Chromium, requests/httpx, BeautifulSoup, pandas, matplotlib.
-  Projects still get their own `.venv` through uv as usual.
-- **Shared caches** for uv, Hugging Face, torch and Playwright, so a package or model downloaded
-  by one account is reused by everyone else.
-- **Common tools from winget**, installed machine-wide: Git, Node.js, GitHub CLI, VS Code,
-  CMake, Ninja, FFmpeg, ripgrep, jq, LibreOffice, Pandoc and Tesseract (with English, Vietnamese,
-  Japanese and Chinese data).
-- **The Claude and Codex desktop apps for every account.** They're provisioned machine-wide, so
-  each person gets them at sign-in, including accounts created later.
-- **Instructions for the agents themselves**, so Claude Code and Codex know the environment is
-  there and don't start installing their own copies.
-
-All downloads are pinned to a version, and checked against a hash wherever one is available.
-
-## Getting started
-
-You need Windows 10 or 11 (x64), an administrator account and `winget`.
-
-First, turn off **Smart App Control** if it's on (Windows Security → App & browser control).
-It blocks the unsigned `python.exe` that uv installs. The setup checks for this and stops before
-changing anything.
-
-Then, in an administrator PowerShell:
+1. [Download the ZIP](https://github.com/honghuy127/windows-devtools-setup/archive/refs/heads/main.zip). In File Explorer, open its Properties and select **Unblock** if shown, then extract it. If you already have Git, run `git clone https://github.com/honghuy127/windows-devtools-setup.git` instead.
+2. Open PowerShell as administrator and navigate to the extracted or cloned folder.
+3. Run the following commands.
 
 ```powershell
-git clone https://github.com/honghuy127/windows-devtools-setup.git
-cd windows-devtools-setup
-powershell -ExecutionPolicy Bypass -File .\Install-DevTools.ps1
+Set-ExecutionPolicy -Scope Process Bypass -Force
+.\Install-DevTools.ps1
 ```
 
-If you grab the ZIP instead of cloning, run `Unblock-File` on it before extracting, or Windows
-won't let the scripts run.
+The first command allows the setup scripts to run in this PowerShell session. The second opens the installer.
 
-When it's done, everyone should sign out and back in so the new PATH and environment variables
-take effect. Then each person can check their own account with:
+Select the tool families you want and click **Install selected**. All optional families are preselected except Visual Studio C++ Build Tools, which require a much larger download.
+
+When setup finishes, review any warnings. Sign out and back in so the updated PATH and environment variables take effect. Each user can then sign in to their own AI apps.
+
+> If Smart App Control is enabled, the installer stops before making changes because the managed Python build is unsigned. Its message explains where to find the setting in Windows Security.
+
+## What can I install?
+
+The shared foundation, including uv and Python 3.13, is maintained on every installation run. Everything else is selectable.
+
+| Tool family | What you get |
+| --- | --- |
+| Development | Git, GitHub CLI, Node.js LTS, VS Code, FFmpeg, CMake, Ninja, ripgrep, jq |
+| Documents | LibreOffice, Pandoc, Tesseract OCR with English, Vietnamese, Japanese and simplified/traditional Chinese data, including vertical Japanese and Chinese |
+| AgentEnv | A shared Python environment with Office and PDF libraries, Python OCR support, web scraping, Playwright with Chromium, pandas, NumPy and plotting tools |
+| AgentInstructions | Shared environment instructions for Claude Code, Codex and Antigravity |
+| Claude | Claude desktop, including Cowork |
+| Codex | Codex desktop |
+| AntigravityCLI | Google Antigravity CLI, available as `agy` |
+| AntigravityApp | Google Antigravity standalone desktop app |
+| BuildTools | Visual Studio C++ Build Tools |
+
+The names in the first column also work with the `-Components` command-line option. For OCR and document conversions from Python, select Documents along with AgentEnv.
+
+Shared tools and the Python environment live in `C:\DevTools` or their machine-wide Windows installation locations. Claude and Codex desktop are provisioned for all accounts. The AgentInstructions family also supports existing Claude Code and Codex CLI installations. Antigravity App has a per-user installer, so the kit downloads it once and installs it in each user's session. The signed-in console user gets an immediate installation attempt, and other accounts get one at sign-in.
+
+## Use your tools
+
+Once the selected families are installed, open a regular terminal. If you selected **AgentEnv**, the default `python` already has the Python packages used for everyday automation.
+
+```powershell
+python --version
+python -c "import pandas, docx, pypdf; print('Ready')"
+```
+
+Use **uv** for project-specific dependencies. Start with these commands in a new project folder.
+
+```powershell
+uv init
+uv add requests
+uv run python main.py
+```
+
+For a one-off script that needs an extra library, use `uv run --with package script.py` and include every dependency the script needs. To explicitly use the shared preconfigured environment from within a project, run `agent-python script.py`.
+
+The shared Python environment is read-only for regular users. This keeps one account or agent from accidentally changing packages that other people rely on.
+
+To open Antigravity, search for **Antigravity (DevTools)** in Start. The shortcut installs the app if necessary, then opens it. For terminal work, run `agy`. Claude and Codex are available from Start.
+
+### Check that everything works
+
+Run this in a non-elevated PowerShell after signing in again.
 
 ```powershell
 C:\DevTools\setup\Test-DevTools.ps1
 ```
 
-It's worth asking each agent (Codex, for example) to run it once too, since agents sometimes
-execute commands under their own sandbox accounts.
+The test checks the installation for your account. It includes PATH, the shared environment, installed tools and desktop app registration. With AgentEnv installed, it also tests Office and PDF creation, web parsing and Chromium. Document conversion and OCR are tested when the Documents family is installed.
 
-## Options
+Run the test in each account that needs the tools, including agent terminals if you want to check their access to the shared environment.
 
-By default every account on the machine can write to the shared caches. If you'd rather limit
-that to specific people:
+## Install a missing tool or update your setup
+
+Run `Install-DevTools.ps1` again and select the families you want. Each run checks the latest stable uv release and the latest versions available from WinGet, including Claude, Codex and Antigravity. Packages already at the latest version or newer are skipped. Python stays on the supported 3.13 series and receives the latest compatible patch available through uv. The shared agent environment uses its dependency lockfile. Verified installers and browser caches are reused when current.
+
+If a version check fails, review the warning and retry when the download service is available. Antigravity's desktop app updates in each user's session when the app is closed. A cleared checkbox skips that family for this run. If it was installed before, it stays installed.
+
+To install or repair the Antigravity desktop app, alongside the shared foundation, run this command.
+
+```powershell
+.\Install-DevTools.ps1 -Components AntigravityApp
+```
+
+Run installation commands in an administrator PowerShell that permits scripts.
+
+### Command-line options
+
+| Option | Purpose |
+| --- | --- |
+| `-NonInteractive` | Install the default selection without opening the window |
+| `-Components Documents,AntigravityCLI` | Install only the named optional families |
+| `-Interactive -Components AntigravityApp` | Open the window with the named family preselected |
+| `-InstallBuildTools` | Include the Visual Studio C++ Build Tools |
+| `-SkipExtras` | Skip Development, Documents and Antigravity CLI |
+| `-SkipAgentEnv`, `-SkipAgentInstructions`, `-SkipDesktopApps` | Skip the corresponding parts |
+| `-SharedRepoRoots D:\Projects` | Add trusted shared repository roots to Git's system `safe.directory` configuration |
+| `-GitAutoCrlf input` | Set Git's system line-ending policy (`true`, `false` or `input`) |
+| `-NoDeveloperMode` | Skip enabling Windows Developer Mode |
+
+When the window opens, selection options initialize its checkboxes. For automation, use `-NonInteractive` or an explicit `-Components` list.
+
+### Sharing caches on a multi-user machine
+
+The default setup shares package, browser and model caches across authenticated accounts in `C:\DevTools\cache` and `C:\DevTools\models`. This avoids downloading the same large files for each user.
+
+Desktop app data remains per account. Claude Cowork, for example, creates its own VM disk under each user's `%LOCALAPPDATA%\Claude-Data` when enabled. Include that in your disk-space planning if multiple users use Cowork.
+
+To give a smaller group write access, run the installer with these options.
 
 ```powershell
 .\Install-DevTools.ps1 -Writers Members -WriterMembers alice,bob
 ```
 
-A few other switches you might want:
+The default group is `DevTools Writers`. Set `-WritersGroup` to use a different name when configuring the machine. The default mode `-Writers AllUsers` allows every authenticated account to write to the shared caches, so use it on machines where the accounts trust each other.
 
-- `-PrivateCaches` keeps caches per user and shares only Python itself.
-- `-SharedRepoRoots D:\Projects` marks a folder of shared repos as a git `safe.directory`.
-- `-InstallBuildTools` adds the Visual Studio C++ build tools.
-- `-SkipAgentEnv`, `-SkipAgentInstructions` and `-SkipDesktopApps` skip those parts of the install.
+If you prefer individual caches, use `-PrivateCaches` on the first install. Python and installed software are still shared. With AgentEnv installed, each user can provision Chromium in their own browser cache using the following command.
 
-## How it's organized
+```powershell
+agent-python -m playwright install chromium
+```
 
-`Install-DevTools.ps1` is the only script you normally run. It calls four others:
+Setup reuses the existing cache mode and writers group on reruns. Choose the mode during the first installation because changing between shared and private caches requires a separate migration.
 
-- `Setup-DevTools.ps1` does the heavy lifting: uv, Python, the shared caches and their
-  permissions, environment variables, winget packages and a few Windows and Git settings. Every
-  version it installs is listed in the `$Pinned` table at the top of the file.
-- `Install-AgentEnv.ps1` builds the shared venv from `agent-env/uv.lock` and makes it the default
-  `python`. Pass `-NoDefault` if you'd rather keep it off the PATH; it's always reachable as
-  `agent-python`.
-- `Install-AgentInstructions.ps1` copies `agent-instructions.md` into Claude Code's machine-wide
-  `CLAUDE.md` and into the `AGENTS.md` of every user who uses Codex. It only touches its own
-  marked block, so anything people wrote there themselves stays put.
-- `Install-DesktopApps.ps1` downloads the Claude and Codex MSIX packages through winget and
-  provisions them for all accounts. These apps keep themselves up to date, so it installs the
-  latest version rather than a pinned one. `-Remove` stops provisioning them for new accounts.
+## Uninstall tools
 
-`Test-DevTools.ps1` checks a single account, including a quick end-to-end run that creates Office
-files and PDFs, runs OCR, converts documents with LibreOffice and opens a page in Chromium.
+Close the selected apps, open the repository folder in an administrator PowerShell and run the uninstaller.
 
-## Changing versions
+```powershell
+.\Uninstall-DevTools.ps1
+```
 
-- Tools, uv, Python or OCR data: edit `$Pinned` in `Setup-DevTools.ps1`.
-- Python packages for agents: edit `agent-env/pyproject.toml`, run
-  `Install-AgentEnv.ps1 -Relock` (or `-Upgrade` to bump everything), and commit the new `uv.lock`.
-- What agents are told about the machine: edit `agent-instructions.md`.
+The uninstall window begins with all boxes unchecked. Select **Remove** for the families you want to uninstall. Select **Remove settings** for the families whose personal settings you also want to delete.
 
-To roll a change out, pull the repo on each machine and run `Install-DevTools.ps1` again as
-administrator. It's safe to rerun, and it refreshes the copy in `C:\DevTools\setup` from the repo,
-so don't edit that copy directly.
+If you want to preview changes before removing anything, use `-WhatIf`.
 
-## Things worth knowing
+```powershell
+# Preview the removal of both Antigravity clients
+.\Uninstall-DevTools.ps1 -Components AntigravityApp,AntigravityCLI -WhatIf
 
-- **The default Python is read-only.** That's on purpose: `pip install` fails there, which nudges
-  people and agents towards `uv add` or `uv run --with`. Note that `uv run --with` creates a
-  separate environment that does *not* include the default packages.
-- **Shared caches come down to trust.** Anyone who can write to them could, in principle, tamper
-  with a cached package that someone else uses later. Share caches only between accounts that
-  trust each other, and never run project code as administrator.
-- **Encoding.** On machines with a non-UTF-8 locale (Japanese Windows uses cp932, for example),
-  Python defaults to that code page and mangles Vietnamese or Chinese text. The setup turns on
-  Python's UTF-8 mode machine-wide.
-- **Claude's Cowork can't be shared.** The app is shared, but Cowork runs a small VM whose disk
-  (several GB, in `%LOCALAPPDATA%\Claude-Data`) is created per user the first time they turn it
-  on, and holds that person's own session data. Users who never use Cowork never pay for it.
-- **Tesseract data.** For Vietnamese, the standard models were noticeably more accurate than the
-  "fast" ones. For Japanese and Chinese it was the other way round, so each language uses the
-  variant that did better in testing.
+# Keep settings for both clients
+.\Uninstall-DevTools.ps1 -Components AntigravityApp,AntigravityCLI
+
+# Remove CLI settings as well, while keeping desktop settings
+.\Uninstall-DevTools.ps1 -Components AntigravityApp,AntigravityCLI -SettingsFor AntigravityCLI
+```
+
+Use `-RemoveSettings` to request settings cleanup for all selected families that offer it. `-SettingsFor` lets you choose individual families. For unattended operations, provide `-Components` explicitly.
+
+The uninstaller removes machine-wide tools and stops desktop provisioning. It then attempts user-level app removal and settings cleanup in the signed-in console session. Other existing accounts finish when they sign in. Sign out and back in to refresh PATH after removal.
+
+The shared core is also selectable as `SharedCore` in the uninstall tool. Select `AgentEnv` as well if the shared Python environment is still installed, since it depends on the core. Project files, shared caches and downloaded models are retained. Project virtual environments that depend on the removed interpreter may need to be recreated. The setup kit stays available for reinstalling or removing other families later.
+
+### Keep or remove settings
+
+Settings are kept by default. Windows can delete the Claude or Codex MSIX data container during uninstall, so the tool first backs up file-based app data (LocalState, RoamingState and LocalCache) when settings are retained. It also backs up Antigravity's roaming app data in this mode before running its uninstaller.
+
+Backups are stored in each user's profile at the following location.
+
+```text
+%LOCALAPPDATA%\DevTools\UninstallBackups\<family>\<operation-id>
+```
+
+After reinstalling an app, close it before manually restoring the saved files. Claude and Codex backups contain the package family name and the corresponding `LocalState`, `RoamingState` and `LocalCache` directories under it. Their installed locations are under `%LOCALAPPDATA%\Packages\<package-family>`. The Antigravity `Roaming-Antigravity` backup corresponds to `%APPDATA%\Antigravity`.
+
+If a backup fails, the affected app removal is deferred for another attempt. Choosing **Remove settings** for an MSIX app allows Windows to remove its data container, including local app state.
+
+For other selected settings, the cleanup is limited to known configuration files.
+
+| Family | Settings cleanup |
+| --- | --- |
+| Development | Git config, `.npmrc`, GitHub CLI config, VS Code preferences and keybindings |
+| Documents | LibreOffice `registrymodifications.xcu`, Pandoc `defaults.yaml` / `defaults.yml` |
+| Claude | MSIX app data and roaming Claude config/settings and desktop configuration JSON files |
+| Codex | MSIX app data and roaming Codex config/settings JSON files |
+| AntigravityCLI | `.gemini/antigravity-cli/settings.json` and `keybindings.json` |
+| AntigravityApp | Roaming Antigravity `config.json`, `settings.json` and `Preferences` |
+| SharedCore | uv configuration and matching DevTools machine environment settings |
+
+The tool removes the managed instruction block when you choose AgentInstructions. Personal text in those instruction files is kept. It also removes the PATH entries for the shared Python tools when you remove their environment.
+
+## Troubleshooting
+
+**Antigravity does not appear in Start.** Sign out and back in, or try the shared **Antigravity (DevTools)** shortcut. To retry installation manually, run `C:\DevTools\setup\Install-AntigravityApp.ps1` in the affected user's non-elevated PowerShell. Its log is at `%LOCALAPPDATA%\DevTools\Antigravity-install.log`.
+
+**Codex says `cua_repl` or `node_repl` is missing.** These runtimes come with Codex desktop. App updates can leave older runtime paths in its generated configuration. Fully quit the desktop app, then run the following in a regular PowerShell in the affected account.
+
+```powershell
+C:\DevTools\setup\Test-CodexComputerUse.ps1 -Repair
+```
+
+The check opens the current registered desktop app if it finds stale paths, allowing the app to refresh its configuration. The installer also runs this check for the signed-in user after Codex provisioning. If Computer Use requires initial setup, enable the appropriate access in the app's Computer Use settings. Start a new local task and select `@Computer` or `@Browser` to verify access. See [Computer Use setup](https://learn.chatgpt.com/docs/computer-use) and [browser extension setup](https://learn.chatgpt.com/docs/chrome-extension).
+
+**An app did not uninstall.** Close it and sign in again, or run `C:\DevTools\setup\Uninstall-UserTools.ps1` without administrator privileges in the affected account. See `%LOCALAPPDATA%\DevTools\uninstall.log` for errors. Reinstalling a tool through the setup kit cancels pending removals for that family.
+
+**Python or a command resolves to an old location.** Sign out and back in, restart your terminal or agent, and run `Test-DevTools.ps1`. If you intentionally want bare Python as the default while keeping AgentEnv, run `C:\DevTools\setup\Install-AgentEnv.ps1 -NoDefault` as administrator.
+
+**An agent has not picked up the shared instructions.** Claude Code has a machine-wide managed file. Codex uses instructions in each existing `.codex` profile, and Antigravity uses each existing profile's `.gemini/GEMINI.md`. Run `C:\DevTools\setup\Install-AgentInstructions.ps1` as administrator for new profiles, or pass `-Users alice,bob`. Restart the agent afterwards.
+
+## Maintainer notes
+
+The main entry points are `Install-DevTools.ps1`, `Uninstall-DevTools.ps1` and `Test-DevTools.ps1`. The installer copies the kit into `C:\DevTools\setup` and keeps track of the installed families so later runs can update or remove individual components.
+
+| File | What to change |
+| --- | --- |
+| [DevTools-Catalog.ps1](DevTools-Catalog.ps1) | WinGet package IDs and tool families |
+| [Setup-DevTools.ps1](Setup-DevTools.ps1) | Latest uv release, supported Python series and verified Tesseract language data |
+| [Install-DesktopApps.ps1](Install-DesktopApps.ps1) | Desktop app provisioning and verified installer caching using the latest WinGet versions |
+| [Test-CodexComputerUse.ps1](Test-CodexComputerUse.ps1) | Per-account Codex runtime diagnosis and refresh |
+| [agent-env/pyproject.toml](agent-env/pyproject.toml) | Shared Python dependencies |
+| [agent-instructions.md](agent-instructions.md) | Instructions delivered to the coding agents |
+
+After editing Python dependencies in the repository, regenerate the lockfile and commit both files.
+
+```powershell
+uv lock --project agent-env --python 3.13
+```
+
+Add `--upgrade` if you intend to update the full dependency set. To deploy a change, pull the repository on each machine and rerun the installer as administrator. This refreshes `C:\DevTools\setup` from the repository, where you should make source changes.
+
+The lower-level scripts are available for targeted administration. `Setup-DevTools.ps1` builds the shared foundation, `Install-AgentEnv.ps1` syncs the venv, `Install-AgentInstructions.ps1` updates managed instruction blocks, and `Install-DesktopApps.ps1` provisions the desktop apps. Its `-Remove` switch only stops future provisioning, so use the main uninstall tool to remove existing users' apps as well.
+
+CI checks PowerShell 5.1 and 7 syntax, runs PSScriptAnalyzer, checks the Python lockfile and verifies that the Python scripts compile. Run `Test-DevTools.ps1` on an installed machine for end-to-end checks.
+
+See [Security](SECURITY.md) for the permissions, shared-cache trust model and security reporting information.
 
 ## License
 

@@ -68,16 +68,10 @@ jobs:
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.10"   # keep in sync with $Pinned.Uv in Setup-DevTools.ps1
+          version: "latest"
 
       - name: uv.lock is up to date with pyproject.toml
         run: uv lock --check --project agent-env --python 3.13
 
-      - name: Smoke script compiles
-        run: uv run --no-project --python 3.13 python -m py_compile agent-env/smoke_agent_env.py
-
-      - name: Uv pin matches CI
-        shell: pwsh
-        run: |
-          $m = Select-String -Path Setup-DevTools.ps1 -Pattern "^\s*Uv\s*=\s*'([^']+)'" | Select-Object -First 1
-          if ($m.Matches[0].Groups[1].Value -ne '0.13.10') { "::error file=Setup-DevTools.ps1::`$Pinned.Uv ($($m.Matches[0].Groups[1].Value)) != uv version in ci.yml"; exit 1 }
+      - name: Python scripts compile
+        run: uv run --no-project --python 3.13 python -m py_compile agent-env/smoke_agent_env.py codex-runtime-check.py

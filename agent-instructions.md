@@ -1,48 +1,71 @@
 # Shared dev environment on this machine
 
-This Windows machine has one shared toolchain for all users and AI agents, managed by scripts in
-`C:\DevTools\setup` (an administrator runs them). Use it; don't install your own copies.
+This Windows machine uses a shared toolchain managed by the administrator through `C:\DevTools\setup`.
+Tool families are selectable, so some optional software may be absent. Check the available command or
+file before using it. If a managed tool is missing, tell the user which family to install.
 
 ## Python
-- `python` / `python3` is the shared venv `C:\DevTools\envs\agent` (Python 3.13) with these packages
-  preinstalled — use them directly in one-off scripts:
-  - Office: python-docx, openpyxl, xlsxwriter, xlrd, python-pptx, markitdown (Office/PDF/HTML -> Markdown)
-  - PDF: pypdf, pdfplumber, pypdfium2 (render pages to images; there is no poppler), reportlab
-  - OCR: pytesseract
-  - Web: playwright (Chromium already installed), requests, httpx, beautifulsoup4, lxml, trafilatura, markdownify
-  - Data/plots: pandas, numpy, pillow, matplotlib; misc: pyyaml, jinja2, python-dateutil, tabulate
-- That venv is read-only and has no pip. Do not run `pip install`, `python -m pip`, `playwright install`
-  or `uv python install` — they fail by design.
-- Need a package that isn't listed:
-  - one-off script: `uv run --with <pkg> --with <other> script.py`. The temporary env does NOT include the
-    default venv's packages, so list every package the script needs (installs are fast: the uv cache is shared).
-  - project: `uv init`, `uv add <pkg>`, `uv run ...` (creates the project's own `.venv`).
-- Only Python 3.13 exists and downloads are disabled. If a project requires another version, tell the user.
-- `agent-python` (or `$DEVTOOLS_AGENT_PYTHON`) always runs the shared venv, even inside another activated venv.
+
+- Managed Python is 3.13. When AgentEnv is installed and enabled as the default, `python` and
+  `python3` use `C:\DevTools\envs\agent`. Prefer `agent-python` for one-off scripts using the
+  shared packages. It explicitly runs that venv, even inside another activated project venv.
+  The executable path is also available as `$env:DEVTOOLS_AGENT_PYTHON` in PowerShell.
+- The shared agent venv includes the following packages for one-off work.
+  - **Office and Markdown** — python-docx, openpyxl, xlsxwriter, xlrd, python-pptx, markitdown.
+  - **PDF** — pypdf, pdfplumber, pypdfium2 (render PDF pages to images without poppler), reportlab.
+  - **OCR** — pytesseract (with the separately installed Tesseract system tool).
+  - **Web** — playwright, requests, httpx, beautifulsoup4, lxml, trafilatura, markdownify.
+  - **Data and plots** — pandas, numpy, pillow, matplotlib.
+  - **Utilities** — pyyaml, jinja2, python-dateutil, tabulate.
+- The shared venv is read-only and has no pip. Do not run `pip install`, `python -m pip`,
+  `playwright install` or `uv python install`.
+- Use uv for packages that are missing from the shared venv.
+  - For a one-off script, run `uv run --with <pkg> --with <other> script.py`. Include every dependency the
+    script needs because this temporary environment is separate from the shared venv.
+  - For a project, use its existing environment. For a new project use `uv init`, `uv add <pkg>`, and
+    `uv run ...` to maintain a project-local `.venv`.
+- Automatic uv Python downloads are disabled. If the project requires a different interpreter,
+  tell the user. Do not install another managed interpreter yourself.
 
 ## Text encoding
-The Windows code page may not be UTF-8 (e.g. cp932 on a ja-JP machine), and text is often Vietnamese,
-Japanese, Chinese or English. `PYTHONUTF8=1` is set machine-wide, but still always pass `encoding="utf-8"`
-when reading/writing text files and in `subprocess.run(..., text=True, encoding="utf-8")`. Don't rely on
-the console code page.
 
-## Documents, OCR, browser
-- LibreOffice (headless): `soffice --headless --convert-to pdf --outdir <dir> <file>` for docx/xlsx/pptx -> pdf
-  and other format conversions.
-- Pandoc: `pandoc in.md -o out.docx` (and other formats).
-- Tesseract OCR languages: eng, vie, jpn, jpn_vert, chi_sim, chi_sim_vert, chi_tra, chi_tra_vert
-  (`_vert` = vertical text). Combine with `+`, e.g. `pytesseract.image_to_string(img, lang="vie+eng")`
-  or `lang="jpn+eng"`. For scans, render PDF pages at scale 2-3 with pypdfium2 before OCR.
-- Playwright: Chromium is in the shared cache (`PLAYWRIGHT_BROWSERS_PATH`); just use
-  `from playwright.sync_api import sync_playwright` and launch headless.
+The Windows code page may be non-UTF-8 (for example, cp932 on Japanese Windows). Setup enables
+`PYTHONUTF8=1` machine-wide when the shared core is installed. Always pass `encoding="utf-8"` when
+reading and writing text files and when using `subprocess.run(..., text=True, encoding="utf-8")`.
+Do not assume the console's encoding matches the file.
 
-## Other tools on PATH
-git, gh, node/npm (Node 26 LTS), rg, jq, ffmpeg, cmake, ninja, VS Build Tools 2026 (C++), VS Code (`code`),
-uv/uvx.
+## Documents, OCR and browser
+
+Use these commands when the corresponding tool families are installed.
+
+- LibreOffice (headless) converts Office files to PDF, e.g.
+  `soffice --headless --convert-to pdf --outdir <dir> <file>`.
+- Pandoc converts document formats, e.g. `pandoc in.md -o out.docx`.
+- Tesseract OCR supports eng, vie, jpn, jpn_vert, chi_sim, chi_sim_vert, chi_tra, chi_tra_vert
+  (`_vert` is vertical text). Combine languages with `+`, e.g. `pytesseract.image_to_string(img, lang="vie+eng")`.
+  For scans, render PDF pages at scale 2-3 using pypdfium2 before OCR.
+- Playwright Chromium is available from the shared browser cache when sharing is enabled and
+  AgentEnv is installed. Use `from playwright.sync_api import sync_playwright` and launch headless.
+  If the browser is missing, request the administrator or user to provision it.
+
+## Other selectable tools on PATH
+
+git, gh, node/npm (Node.js LTS), rg, jq, ffmpeg, cmake, ninja, Visual Studio C++ Build Tools, VS Code
+(`code`), uv/uvx, and Antigravity CLI (`agy`, updated by the administrator through the setup kit).
+
+## Codex Computer Use and Browser
+
+The `cua_repl` and `node_repl` tools are provided by the Codex desktop runtime. If they are missing,
+run `C:\DevTools\setup\Test-CodexComputerUse.ps1` in the affected Windows account without elevation.
+If it reports stale runtime paths, ask the user to quit the desktop app and run the check with
+`-Repair` to reopen it. The app regenerates its configuration. The user can then verify access in a
+new local task using `@Computer` or `@Browser` after setting up the required access in the app.
 
 ## Rules
-- Don't install software machine-wide, and don't change PATH or machine/user environment variables.
-  If a tool is missing, tell the user (it's added via `C:\DevTools\setup`).
-- `C:\DevTools\cache\*` (uv, huggingface, torch, playwright) and `C:\DevTools\models` are shared by every
-  account. Don't delete or clean them (`uv cache clean`, removing models/browsers) without asking.
+
+- Use the shared installation. Do not install software machine-wide or change PATH or permanent
+  environment variables yourself. The administrator uses `Install-DevTools.ps1` to add/update
+  components and `Uninstall-DevTools.ps1` to remove them.
+- Treat `C:\DevTools\cache\*` (uv, Hugging Face, torch, Playwright) and `C:\DevTools\models`
+  as shared data. Do not delete or clean them without asking, including with `uv cache clean`.
 - Never run project code in an elevated (administrator) shell.
