@@ -33,7 +33,7 @@ dependencies = [
     # --- Data / images / charts ---
     "pandas",
     "numpy",
-    "pillow",
+    "pillow",             # CVE-2026-137940: update when the patched stable release is published.
     "matplotlib",
     # --- Utilities ---
     "pyyaml",
