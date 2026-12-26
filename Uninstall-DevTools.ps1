@@ -5,6 +5,7 @@ Removes selected machine-wide tool families and schedules the selected per-user 
 The interactive selector starts with nothing checked. Settings are retained unless explicitly selected.
 Use -Components for an explicit command-line selection. -RemoveSettings cleans all supported selected
 families, while -SettingsFor selects individual families. -WhatIf previews the removal.
+-DeferUserRemoval queues user work for sign-in without starting a console task.
 Remove the shared agent environment before or together with SharedCore. Shared cache/model directories,
 project files and the setup kit are retained. User app removals finish in each account's own session.
 The user helper preserves file-based MSIX data in a local backup when settings are retained.
@@ -24,6 +25,7 @@ param(
     [string[]]$Components = @(),
     [switch]$RemovePreExistingPackages,
     [switch]$RemoveSettings,
+    [switch]$DeferUserRemoval,
     [ValidateSet('Development','Documents','Claude','Codex','AntigravityCLI','AntigravityApp','SharedCore')]
     [string[]]$SettingsFor = @()
 )
@@ -341,8 +343,10 @@ foreach ($family in @($selected | Where-Object { $_ -ne 'SharedCore' }) + @($sel
 }
 
 if ($pending.Count) {
-    try { Invoke-DevToolsConsoleTask 'DevTools-UserUninstall' (Join-Path $kit 'Uninstall-UserTools.ps1') 'Per-user uninstall' }
-    catch { Write-Warning $_.Exception.Message; $failed += 'Per-user uninstall (retry at sign-in)' }
+    if (!$DeferUserRemoval) {
+        try { Invoke-DevToolsConsoleTask 'DevTools-UserUninstall' (Join-Path $kit 'Uninstall-UserTools.ps1') 'Per-user uninstall' }
+        catch { Write-Warning $_.Exception.Message; $failed += 'Per-user uninstall (retry at sign-in)' }
+    }
     Write-Host 'Pending user removals will run when the affected users sign in. To retry, run the user helper without elevation.'
 }
 Write-Host ('Processed families: ' + ($removed -join ', '))

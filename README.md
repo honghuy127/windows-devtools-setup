@@ -195,6 +195,8 @@ The shared core is also selectable as `SharedCore` in the uninstall tool. Select
 
 ### Package ownership
 
+Use `-DeferUserRemoval` on unattended machines to queue per-user cleanup for sign-in without launching an immediate task in the console session. Machine removal still runs immediately.
+
 For Development, Documents, AntigravityCLI and BuildTools, removal defaults to explicitly adopted packages and machine WinGet packages that the kit observed as absent before a successful, verified installation. Older installations lack ownership records. Their packages and packages with uncertain ownership are preserved by default. `-RemovePreExistingPackages` explicitly includes every catalog package in the selected WinGet families. This switch has no effect on desktop app removal or explicit settings cleanup.
 
 ### Migrating an existing machine

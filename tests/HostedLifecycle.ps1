@@ -130,7 +130,7 @@ try {
         Confirm-Core
     }
 
-    $remove = @('-NonInteractive','-Components','SharedCore','-RemoveSettings')
+    $remove = @('-NonInteractive','-Components','SharedCore','-RemoveSettings','-DeferUserRemoval')
     $stage = 'preview'
     $hash = (Get-FileHash -LiteralPath $marker).Hash
     $journalHash = (Get-FileHash -LiteralPath $journal).Hash
@@ -138,6 +138,9 @@ try {
     Confirm-Test ((Get-FileHash -LiteralPath $marker).Hash -eq $hash -and (Get-FileHash -LiteralPath $journal).Hash -eq $journalHash) 'preview made no state changes'
     $stage = 'remove'
     Invoke-Kit Uninstall-DevTools.ps1 $remove
+    $queue = Read-Report "$root\.user-uninstall.json"
+    $pending = @($queue.Operations | Where-Object { $_.Family -eq 'SharedCore' -and $_.RemoveSettings -and $_.Sids -contains $identity.User.Value })
+    Confirm-Test ($pending.Count -eq 1) 'core settings cleanup queued once for sign-in'
     Confirm-Test (!(Read-Report $marker).CoreInstalled -and !(Test-Path -LiteralPath "$root\bin\uv.exe")) 'core removed'
     Confirm-Test ((Test-Path -LiteralPath "$root\models") -and (Test-Path -LiteralPath "$root\cache")) 'cache and model directories retained'
     Confirm-Test (!(Get-LocalGroup -Name $group -ErrorAction SilentlyContinue)) 'no test group left'
