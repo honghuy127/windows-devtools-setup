@@ -17,7 +17,7 @@ dependencies = [
     "python-pptx",        # PowerPoint .pptx
     "markitdown[docx,pptx,xlsx,xls,pdf,outlook]",  # Office/PDF/HTML -> Markdown for LLMs
     # --- PDF ---
-    "pypdf",              # split/merge/rotate/read PDF
+    "pypdf>=7.2.0",       # split/merge/rotate/read PDF; includes the CMap memory-use security fix
     "pdfplumber",         # extract text + tables
     "pypdfium2",          # render PDF -> images (no poppler needed)
     "reportlab",          # create PDF

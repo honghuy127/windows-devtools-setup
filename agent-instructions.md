@@ -26,6 +26,8 @@ file before using it. If a managed tool is missing, tell the user which family t
     `uv run ...` to maintain a project-local `.venv`.
 - Automatic uv Python downloads are disabled. If the project requires a different interpreter,
   tell the user. Do not install another managed interpreter yourself.
+- With Pillow 13.0.0 or earlier, avoid `PIL.ImageMath` integer division and modulo on untrusted
+  signed 32-bit (`I` mode) images (CVE-2026-137940). Use a patched Pillow release when available.
 
 ## Text encoding
 

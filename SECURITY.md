@@ -19,6 +19,10 @@ Please report vulnerabilities privately using [GitHub's vulnerability reporting 
 - Claude and Codex use the latest available WinGet MSIX version. Setup verifies downloads through WinGet and checks MSIX signatures and package identity before provisioning. The provisioned version is checked before a new package is downloaded.
 - Codex's per-user runtime check examines generated executable paths. Repair opens the registered desktop application so it can refresh its own runtime configuration and apply its existing permission settings.
 
+## Open dependency advisories
+
+Pillow versions through 13.0.0 have an integer overflow in ImageMath division and modulo ([CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)). The upstream fix is merged, but as of December 26, 2026, a fixed stable release has yet to be published. Until the shared Python environment is updated to a patched release, avoid these ImageMath operations on untrusted signed 32-bit (`I` mode) images. Dependabot security updates are enabled for the Python lockfile.
+
 ## Shared cache permissions
 
 The shared caches are a deliberate exception to the read-only toolchain. With the default `AllUsers` setting, every authenticated account can write to `C:\DevTools\cache` and `C:\DevTools\models`, including agent sandbox accounts. A writer can alter cached files or downloaded models that another account may later use.
