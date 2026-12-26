@@ -74,4 +74,28 @@ jobs:
         run: uv lock --check --project agent-env --python 3.13
 
       - name: Python scripts compile
-        run: uv run --no-project --python 3.13 python -m py_compile agent-env/smoke_agent_env.py codex-runtime-check.py
+        run: uv run --no-project --python 3.13 python -m py_compile agent-env/smoke_agent_env.py codex-runtime-check.py .github/scripts/agent-dependency-snapshot.py
+
+  dependency-graph:
+    name: Publish agent environment dependency graph
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: agent-env
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "latest"
+
+      - name: Generate dependency snapshot
+        run: uv run --no-project --python 3.13 python .github/scripts/agent-dependency-snapshot.py > "$RUNNER_TEMP/agent-dependency-snapshot.json"
+
+      - name: Submit dependency snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" --input "$RUNNER_TEMP/agent-dependency-snapshot.json"
