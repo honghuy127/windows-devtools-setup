@@ -160,7 +160,7 @@ function Remove-MachineVariable([string]$Name, [string]$Expected) {
     }
     # Older installations have no journal. Only clean matching dedicated paths on migration.
     if ($state.SchemaVersion -ge 2 -and !($state.LegacySettings -and $Expected -like "$DevToolsRoot\*")) { return }
-    if ([Environment]::GetEnvironmentVariable($Name, 'Machine') -eq $Expected) { [Environment]::SetEnvironmentVariable($Name, $null, 'Machine') }
+    if ([Environment]::GetEnvironmentVariable($Name, 'Machine') -eq $Expected) { Set-DevToolsEnvironmentValue $Name $null Machine }
 }
 
 function Remove-WingetFamily([string]$Family) {

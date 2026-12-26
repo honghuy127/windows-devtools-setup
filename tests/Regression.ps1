@@ -13,6 +13,11 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $file = Join-Path $work 'test.json'
     & $module { param($Path) $script:journalFile = $Path } $file
+    $probe = 'DEVTOOLS_TEST_' + [guid]::NewGuid().ToString('N')
+    Set-DevToolsEnvironmentValue $probe 'temporary' Process
+    Assert-Result ([Environment]::GetEnvironmentVariable($probe)) temporary 'process variable set'
+    Set-DevToolsEnvironmentValue $probe $null Process
+    Assert-Result ($null -eq [Environment]::GetEnvironmentVariable($probe)) $true 'missing variable restored as absent'
     $store = @{ Value = 'original' }
     $read = { $store.Value }
     $write = { param($v) $store.Value = $v }

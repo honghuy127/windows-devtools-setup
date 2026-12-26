@@ -125,7 +125,7 @@ try {
     }
 } finally {
     Pop-Location
-    foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') }
+    foreach ($n in $saved.Keys) { Set-DevToolsEnvironmentValue $n $saved[$n] Process }
     Get-ChildItem -LiteralPath $adminCache -Force | Remove-Item -Recurse -Force
 }
 if (!(Test-Path -LiteralPath $agentPy -PathType Leaf)) { throw "Venv python not found: $agentPy" }

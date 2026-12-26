@@ -98,6 +98,15 @@ function Restore-DevToolsSetting($Name, [scriptblock]$Read, [scriptblock]$Write)
     Write-DevToolsState $script:journalFile $journal
 }
 
+function Set-DevToolsEnvironmentValue([string]$Name, $Value, [EnvironmentVariableTarget]$Target) {
+    # PowerShell binds $null to an empty .NET string. Newer runtimes retain empty variables.
+    if ($null -eq $Value) {
+        [Environment]::SetEnvironmentVariable($Name, [NullString]::Value, $Target)
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, $Value, $Target)
+    }
+}
+
 function Set-DevToolsVariable([string]$Name, [string]$Value) {
     $family = switch ($Name) {
         'AGY_CLI_DISABLE_AUTO_UPDATE' { 'AntigravityCLI' }
@@ -106,15 +115,15 @@ function Set-DevToolsVariable([string]$Name, [string]$Value) {
     }
     Set-DevToolsSetting $family $Name $Value {
         [Environment]::GetEnvironmentVariable($Name, 'Machine')
-    } { param($v) [Environment]::SetEnvironmentVariable($Name, $v, 'Machine') }
+    } { param($v) Set-DevToolsEnvironmentValue $Name $v Machine }
     [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
 }
 
 function Restore-DevToolsVariable([string]$Name) {
     Restore-DevToolsSetting $Name { [Environment]::GetEnvironmentVariable($Name, 'Machine') } {
         param($v)
-        [Environment]::SetEnvironmentVariable($Name, $v, 'Machine')
-        [Environment]::SetEnvironmentVariable($Name, $v, 'Process')
+        Set-DevToolsEnvironmentValue $Name $v Machine
+        Set-DevToolsEnvironmentValue $Name $v Process
     }
 }
 
