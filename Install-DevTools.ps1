@@ -142,6 +142,10 @@ if ($showSelector) {
 $wrapperOnly = @('Interactive', 'NonInteractive', 'Components', 'PrivateCaches', 'NoDeveloperMode', 'SkipAgentEnv', 'SkipAgentInstructions', 'SkipDesktopApps', 'SkipExtras', 'InstallBuildTools')
 $setupParams = @{}
 foreach ($k in $PSBoundParameters.Keys) { if ($wrapperOnly -notcontains $k) { $setupParams[$k] = $PSBoundParameters[$k] } }
+. (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
+$maintenanceLock = Enter-DevToolsLock
+$run = @{ Components = @($selected) + 'SharedCore'; Operation = $null }
+try {
 $existingMarker = 'C:\DevTools\.devtools-managed'
 $existing = if (Test-Path -LiteralPath $existingMarker) { Get-Content -LiteralPath $existingMarker -Raw -Encoding UTF8 | ConvertFrom-Json }
 if ($existing -and !$PSBoundParameters.ContainsKey('PrivateCaches')) { $setupParams['ShareCaches'] = [bool]$existing.ShareCaches }
@@ -155,17 +159,48 @@ $setupParams['ToolFamilies'] = @($selected | Where-Object { $_ -in @('Developmen
 $setupParams['InstallBuildTools'] = $selected -contains 'BuildTools'
 Write-Host ('Selected optional components: ' + $(if ($selected.Count) { $selected -join ', ' } else { '(none)' }))
 
+$run.Options = [ordered]@{
+    Shared = [bool]$setupParams.ShareCaches
+    DeveloperMode = !$NoDeveloperMode
+    Writers = $(if ($setupParams.Writers) { $setupParams.Writers } else { 'AllUsers' })
+    Group = $(if ($setupParams.WritersGroup) { $setupParams.WritersGroup } else { 'DevTools Writers' })
+    Members = @($WriterMembers | Where-Object { $_ } | Sort-Object)
+    Git = $GitAutoCrlf
+    Repos = @($SharedRepoRoots | Where-Object { $_ } | Sort-Object)
+}
+if ($existing) {
+    Assert-DevToolsRoot
+    $run.Operation = Start-DevToolsOperation $DevToolsRoot Install $run.Components $run.Options
+    if (!$run.Operation) { exit 3 }
+}
+$setupParams['RunContext'] = $run
 $issues = [Collections.Generic.List[string]]::new()
 $setupParams['Failures'] = $issues
 & (Join-Path $PSScriptRoot 'Setup-DevTools.ps1') @setupParams
 $kit = 'C:\DevTools\setup'   # Setup copied the kit here if it was run from elsewhere
-if ($selected -contains 'AgentEnv') { & (Join-Path $kit 'Install-AgentEnv.ps1') }
-if ($selected -contains 'AgentInstructions') { & (Join-Path $kit 'Install-AgentInstructions.ps1') }
+if ($selected -contains 'AgentEnv') {
+    Save-DevToolsOperation $DevToolsRoot $run.Operation AgentEnv
+    & (Join-Path $kit 'Install-AgentEnv.ps1') }
+if ($selected -contains 'AgentInstructions') {
+    Save-DevToolsOperation $DevToolsRoot $run.Operation AgentInstructions
+    & (Join-Path $kit 'Install-AgentInstructions.ps1') }
 $desktopFamilies = @($selected | Where-Object { $_ -in @('Claude', 'Codex', 'AntigravityApp') })
-if ($desktopFamilies.Count) { & (Join-Path $kit 'Install-DesktopApps.ps1') -DesktopFamilies $desktopFamilies -Failures $issues }
+if ($desktopFamilies.Count) {
+    Save-DevToolsOperation $DevToolsRoot $run.Operation Desktop
+    & (Join-Path $kit 'Install-DesktopApps.ps1') -DesktopFamilies $desktopFamilies -Failures $issues }
 if ($issues.Count) {
+    Save-DevToolsOperation $DevToolsRoot $run.Operation Finish Partial $issues
     Write-Warning ('Incomplete installation: ' + ($issues -join ', '))
     exit 2
 }
 Write-Host ''
 Write-Host 'Setup run finished. Review any warnings. Every user: sign out/in, then run (non-elevated):  C:\DevTools\setup\Test-DevTools.ps1'
+
+Save-DevToolsOperation $DevToolsRoot $run.Operation Finish Completed
+if ($run.Operation.Restart) { exit 3010 }
+} catch {
+    if ($run.Operation) {
+        Save-DevToolsOperation $DevToolsRoot $run.Operation $run.Operation.Step RecoveryRequired @($_.Exception.GetType().Name)
+    }
+    throw
+} finally { Exit-DevToolsLock $maintenanceLock }

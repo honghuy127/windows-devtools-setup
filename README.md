@@ -116,9 +116,29 @@ When the window opens, selection options initialize its checkboxes. For automati
 
 ### Automation and verification
 
-When launched with PowerShell's `-File` option, the main installer returns `0` on completion, `1` on a terminating error and `2` for incomplete optional WinGet or desktop provisioning operations. A successful exit can still require a new sign-in. Per-user installation and runtime checks run separately.
+When launching the main scripts with PowerShell's `-File` option, check the exit code before continuing.
 
-The version 2 marker records verified WinGet families, failed families and package IDs installed by this kit. A failed update remains visible to verification until a successful retry or removal. Successful setup cancels pending user removals for that family.
+| Exit | Meaning |
+|---|---|
+| 0 | Maintenance finished. Sign-in and per-user verification may still be needed. |
+| 1 | Terminating error. Check the error and the last operation report. |
+| 2 | Optional WinGet or desktop provisioning was incomplete. Retry the affected families. |
+| 3 | Another selection was interrupted, or removal requires a retry. Review the operation report. |
+| 3010 | The installer verified the selected software and a WinGet installation requested a restart. |
+
+The version 3 marker records verified WinGet families, failed families and package ownership. Successful setup cancels pending user removals for that family.
+
+#### Recovering interrupted maintenance
+
+The main installer and uninstaller keep the current and previous reports in `C:\DevTools\.operation.json` and `.operation.previous.json`. A new installation starts recording after the initial root and marker exist. The maintenance scripts share a machine-wide lock.
+
+```powershell
+Get-Content -LiteralPath C:\DevTools\.operation.json -Raw -Encoding UTF8 | ConvertFrom-Json
+```
+
+For `Running` with no active installer, or `RecoveryRequired`, correct the reported problem and rerun the **same main command with the same selection and settings**. Setup rechecks installed versions. Removal skips completed families and reuses its per-user operation ID. Different requests exit with code 3. If abandoning an interrupted plan, inspect the machine, then archive the current report under a different name while no maintenance is running. This allows another plan to start and does not undo completed work.
+
+If a tracked setting write fails, the kit attempts to reverse that write when the current value matches what it applied. Successful independent changes remain in place. Third-party installers, partially applied external commands and power loss may require manual repair. The lower-level scripts share the lock but do not resume a main operation on their own.
 
 `Test-DevTools.ps1` skips the symlink probe when Developer Mode was not requested, writable-cache checks for accounts outside a restricted group, and browser launch when Chromium is managed separately. Build Tools verification compiles and links a small program using the Windows SDK. If a current Build Tools installation lacks the C++ workload, add it through Visual Studio Installer and retry setup.
 
@@ -175,9 +195,34 @@ The shared core is also selectable as `SharedCore` in the uninstall tool. Select
 
 ### Package ownership
 
-For Development, Documents, AntigravityCLI and BuildTools, removal defaults to machine WinGet packages that the kit observed as absent before a successful, verified installation. Older installations lack ownership records. Their packages and packages with uncertain ownership are preserved by default. `-RemovePreExistingPackages` explicitly includes every catalog package in the selected WinGet families. This switch has no effect on desktop app removal or explicit settings cleanup.
+For Development, Documents, AntigravityCLI and BuildTools, removal defaults to explicitly adopted packages and machine WinGet packages that the kit observed as absent before a successful, verified installation. Older installations lack ownership records. Their packages and packages with uncertain ownership are preserved by default. `-RemovePreExistingPackages` explicitly includes every catalog package in the selected WinGet families. This switch has no effect on desktop app removal or explicit settings cleanup.
 
-The kit journals changes to managed machine variables, VS Code update policy, Git system `core.longpaths` and `core.autocrlf`, and document-tool PATH additions in `C:\DevTools\.settings.json`. Removal restores those settings when their current values still match the kit's changes. SharedCore cache and general Python settings require settings cleanup. Earlier values from before journaling cannot be recovered. Developer Mode, long-path support, shared repository trust entries and group membership remain in place. Dedicated DevTools PATH entries are removed with their components.
+### Migrating an existing machine
+
+Run the inventory command from this checkout or an updated setup kit. It queries machine WinGet packages for the four families above. An unverified result preserves any existing ownership record.
+
+```powershell
+.\Get-DevToolsInventory.ps1
+.\Get-DevToolsInventory.ps1 -Format Json
+```
+
+Use an administrator session to preview reconciliation. Without `-WhatIf`, reconciliation removes records for confirmed missing packages. To take responsibility for an existing package, include its exact catalog ID in `-AdoptPackages`. An adopted package becomes eligible for future removal.
+
+```powershell
+.\Update-DevToolsInventory.ps1 -WhatIf
+.\Update-DevToolsInventory.ps1 -AdoptPackages Git.Git,Ninja-build.Ninja -WhatIf
+```
+
+The first migration saves `.devtools-managed.before-v3`. Inventory updates also save the preceding marker as `.devtools-managed.before-inventory`. These files contain metadata. Restoring one does not reinstall software. Review unknown ownership individually, particularly after an interruption between a vendor installation and its verification.
+
+### Restoring machine settings
+
+`C:\DevTools\.settings.json` records original and applied values. Removal preserves subsequent administrator edits when the current value differs from the recorded one. Earlier values from before journaling cannot be recovered.
+
+- Development removal restores tracked VS Code policy, Git system values and only the shared repository entries added by the kit.
+- Document-tool PATH additions and dedicated Python PATH changes are tracked separately. The kit records the original positions of dedicated entries.
+- SharedCore settings cleanup restores tracked Python and cache settings and writer membership. Only an empty, kit-created group with the original SID can be removed. Shared caches and models remain on disk.
+- Long paths and Developer Mode are restored during SharedCore settings cleanup when no managed WinGet families remain. If cleanup is deferred, repeat it after those families are removed.
 
 ### Keep or remove settings
 
@@ -248,7 +293,24 @@ Add `--upgrade` if you intend to update the full dependency set. To deploy a cha
 
 The lower-level scripts are available for targeted administration. `Setup-DevTools.ps1` builds the shared foundation, `Install-AgentEnv.ps1` syncs the venv, `Install-AgentInstructions.ps1` updates managed instruction blocks, and `Install-DesktopApps.ps1` provisions the desktop apps. Its `-Remove` switch only stops future provisioning, so use the main uninstall tool to remove existing users' apps as well.
 
-Run `.\tests\Regression.ps1` from a standard PowerShell session with Python on PATH. CI runs these offline checks in both PowerShell versions on disposable Windows runners. They use temporary files and simulated installers.
+### Testing the lifecycle
+
+Run these offline checks from a standard PowerShell session with Python and Git on PATH. CI runs both suites under Windows PowerShell 5.1 and PowerShell 7. The second suite uses separate processes to verify lock contention, interruption, conflict handling and retry. Run it when no DevTools maintenance is active.
+
+```powershell
+.\tests\Regression.ps1
+.\tests\ProcessLifecycle.ps1
+```
+
+For machine-level testing, use **Actions → Disposable Windows lifecycle → Run workflow** on `main`. This manual workflow uses three fresh GitHub-hosted Windows Server 2025 x64 runners. It downloads real tools and changes machine settings in those disposable VMs. The driver refuses an existing DevTools installation. Do not run the hosted driver on a workstation.
+
+| Profile | Shell | Additional checks |
+| --- | --- | --- |
+| Private | PowerShell 7 | Private caches, locked agent environment installation and selective removal |
+| Restricted | Windows PowerShell 5.1 | Group membership for an explicit writer |
+| Shared | PowerShell 7 | Authenticated Users membership and shared cache settings |
+
+Every profile checks a fresh foundation, repeated setup, migration from a simulated version 2 marker, uninstall preview, settings restoration and reinstallation. The workflow retains per-stage reports and a summary for seven days. Inspect the last stage and job log if a run fails. These server tests do not cover desktop sign-in, real multi-user sessions, WinGet application installation, Windows 10/11 client editions or ARM64.
 
 CI checks PowerShell 5.1 and 7 syntax, runs PSScriptAnalyzer, checks the Python lockfile and verifies that the Python scripts compile. Run `Test-DevTools.ps1` on an installed machine for end-to-end checks.
 

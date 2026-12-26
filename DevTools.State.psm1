@@ -1,4 +1,6 @@
 #Requires -Version 5.1
+. (Join-Path $PSScriptRoot 'DevTools.Lifecycle.ps1')
+. (Join-Path $PSScriptRoot 'DevTools.Settings.ps1')
 $script:journalFile = 'C:\DevTools\.settings.json'
 function Write-DevToolsState($Path, $Data) {
     $tmp = "$Path.$([guid]::NewGuid()).tmp"
@@ -66,9 +68,24 @@ function Set-DevToolsSetting($Family, $Name, $Value, [scriptblock]$Read, [script
         Write-Warning "Keeping administrator change to $Name."
         return
     }
+    $priorApplied = $entry.Applied
     $entry.Applied = $Value
     Write-DevToolsState $script:journalFile $journal
-    & $Write $Value
+    try { & $Write $Value }
+    catch {
+        $problem = $_
+        try {
+            if ((& $Read) -ceq $Value) { & $Write $current }
+            if ((& $Read) -ceq $current) {
+                $entry.Applied = $priorApplied
+                if ($current -ceq $entry.Original) {
+                    $journal.Entries = @($journal.Entries | Where-Object Name -ne $Name)
+                }
+                Write-DevToolsState $script:journalFile $journal
+            }
+        } catch { Write-Warning "Could not reverse $Name. The journal was retained for recovery." }
+        throw $problem
+    }
 }
 
 function Restore-DevToolsSetting($Name, [scriptblock]$Read, [scriptblock]$Write) {
@@ -116,6 +133,11 @@ function Get-DevToolsPath([string]$Raw, [string]$Dir, [string]$Before, [bool]$Pr
 
 function Update-DevToolsPolicy([switch]$Restore) {
     $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\VSCode'
+    if (!((Get-DevToolsJournal).Entries | Where-Object Name -eq 'VSCode.UpdateMode')) {
+        Update-DevToolsRegistry Development $policy UpdateMode String none -Restore:$Restore
+        return
+    }
+    # Preserve compatibility with the string-only v2 journal.
     $read = { (Get-ItemProperty -LiteralPath $policy -Name UpdateMode -ErrorAction SilentlyContinue).UpdateMode }
     $write = {
         param($v)
@@ -133,13 +155,20 @@ function Update-DevToolsGit($Exe, $Key, $Desired, [switch]$Restore) {
     $read = {
         $values = @(& $Exe config --system --get-all $Key)
         if ($LASTEXITCODE -notin 0,1) { throw "Cannot read Git $Key" }
-        if ($values.Count -gt 1) { throw "Multiple Git $Key values. Review system configuration." }
+        if ($values.Count -gt 1) { return 'Multi:' + (ConvertTo-Json -InputObject $values -Compress) }
         if ($values.Count) { $values[0] }
     }
     $write = {
         param($v)
         if ($null -eq $v) { & $Exe config --system --unset $Key }
-        else { & $Exe config --system $Key $v }
+        elseif ($v.StartsWith('Multi:')) {
+            $items = $v.Substring(6) | ConvertFrom-Json
+            & $Exe config --system --replace-all $Key $items[0]
+            foreach ($item in ($items | Select-Object -Skip 1)) {
+                if ($LASTEXITCODE) { throw "Cannot restore Git $Key" }
+                & $Exe config --system --add $Key $item
+            }
+        } else { & $Exe config --system --replace-all $Key $v }
         if ($LASTEXITCODE) { throw "Cannot update Git $Key" }
     }
     if ($Restore) { Restore-DevToolsSetting "Git.$Key" $read $write }

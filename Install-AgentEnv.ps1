@@ -72,14 +72,6 @@ function Test-PlaywrightCache([string]$Browsers) {
     }
     return $true
 }
-function Update-MachinePath([string]$Dir, [string]$Before, [bool]$Present) {
-    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
-    try {
-        $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $updated = Get-DevToolsPath $raw $Dir $Before $Present
-        $key.SetValue('Path', $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-    } finally { $key.Close() }
-}
 function Assert-SafeDir([string]$Path) {
     if (Test-Path -LiteralPath $Path) {
         $item = Get-Item -LiteralPath $Path -Force
@@ -90,6 +82,8 @@ function Assert-SafeDir([string]$Path) {
 # ---------------------------------------------------------------------------
 # 1. Checks: run from C:\DevTools\setup, base environment already built by Setup-DevTools.ps1
 # ---------------------------------------------------------------------------
+$scriptLock = Enter-DevToolsLock
+try {
 if ($Relock -and $Upgrade) { throw 'Use either -Relock or -Upgrade, not both.' }
 if ($PSScriptRoot -ine (Join-Path $root 'setup')) { throw "Run this script from $root\setup (admin-owned), not from $PSScriptRoot." }
 if (!(Test-Path -LiteralPath $marker -PathType Leaf) -or !(Test-Path -LiteralPath $uv -PathType Leaf)) { throw 'Base environment missing; run Setup-DevTools.ps1 first.' }
@@ -158,7 +152,7 @@ if (!$SkipBrowser) {
 $scripts = Join-Path $envDir 'Scripts'
 foreach ($alias in @('python3.exe', "python$pythonMinor.exe")) { Copy-Item -LiteralPath $agentPy -Destination (Join-Path $scripts $alias) -Force }
 # PATH first; Set-DevToolsVariable below broadcasts the change.
-Update-MachinePath $scripts $bin (!$NoDefault)
+Update-DevToolsPathEntry AgentEnv $scripts $bin (!$NoDefault)
 if ($NoDefault) { Write-Host 'Agent env is NOT the default python (removed from PATH).' }
 else { Write-Host "Agent env is the default python: $scripts precedes $bin in Machine PATH." }
 Set-DevToolsVariable 'DEVTOOLS_AGENT_PYTHON' $agentPy
@@ -179,3 +173,4 @@ $sizeMb = (Get-ChildItem -LiteralPath $envDir -Recurse -File -Force | Measure-Ob
 Write-Host ("Agent env ready: {0} ({1} packages, {2:N0} MB)" -f $envDir, $pkgCount, $sizeMb)
 Write-Host 'Use: python script.py (default)  |  agent-python script.py  |  "$DEVTOOLS_AGENT_PYTHON" script.py'
 Write-Host 'Sign out/in to pick up PATH and DEVTOOLS_AGENT_PYTHON, then run Test-DevTools.ps1 (non-elevated) to smoke-test office/PDF/OCR/web/browser.'
+} finally { Exit-DevToolsLock $scriptLock }

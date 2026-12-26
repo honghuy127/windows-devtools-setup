@@ -33,6 +33,8 @@ $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'Winget-Helpers.ps1')
 . (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
 
+$scriptLock = Enter-DevToolsLock
+try {
 $Apps = @(
     @{ Family = 'Claude'; WingetId = 'Anthropic.Claude'; Package = 'Claude' }   # Claude (includes Cowork)
     @{ Family = 'Codex';  WingetId = 'OpenAI.ChatGPT';   Package = 'OpenAI.Codex' }   # Codex desktop app
@@ -244,3 +246,4 @@ if ($failed.Count) {
     foreach ($failure in $failed) { $Failures.Add($failure) }
 }
 Write-Host 'Existing accounts get the apps at their next sign-in.'
+} finally { Exit-DevToolsLock $scriptLock }

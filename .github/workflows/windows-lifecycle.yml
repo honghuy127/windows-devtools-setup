@@ -1,0 +1,41 @@
+name: Disposable Windows lifecycle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shell: powershell
+            profile: Restricted
+          - shell: pwsh
+            profile: Private
+          - shell: pwsh
+            profile: Shared
+    name: ${{ matrix.shell }} / ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install, retry, remove and reinstall on a fresh VM
+        shell: ${{ matrix.shell }}
+        env:
+          HOSTED_ENVIRONMENT: ${{ runner.environment }}
+        run: .\tests\HostedLifecycle.ps1 -ProfileName ${{ matrix.profile }}
+      - name: Retain lifecycle report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lifecycle-${{ matrix.profile }}
+          path: ${{ runner.temp }}/devtools-lifecycle/
+          if-no-files-found: warn
+          retention-days: 7

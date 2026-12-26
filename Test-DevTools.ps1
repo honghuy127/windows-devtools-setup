@@ -41,6 +41,13 @@ function Test-CanWrite([string]$Dir) {
 }
 
 $state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+$operationFile = Join-Path $root '.operation.json'
+if (Test-Path -LiteralPath $operationFile) {
+    $report = Get-Content -LiteralPath $operationFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($report.Status -in 'Running','RecoveryRequired') {
+        $failures.Add("$($report.Kind) unfinished at $($report.Step). Review $operationFile before retrying.")
+    }
+}
 $coreInstalled = !$state.PSObject.Properties['CoreInstalled'] -or [bool]$state.CoreInstalled
 $shared = [bool]$state.ShareCaches
 foreach ($family in $state.FailedFamilies) { if ($family) { $failures.Add("Incomplete installation: $family") } }

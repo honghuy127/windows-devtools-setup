@@ -16,6 +16,7 @@ param(
     [switch]$ShareCaches,
     [switch]$SkipExtras,
     [System.Collections.Generic.List[string]]$Failures,
+    [hashtable]$RunContext,
     [ValidateSet('Development', 'Documents', 'AntigravityCLI')]
     [AllowEmptyCollection()][string[]]$ToolFamilies = @('Development', 'Documents', 'AntigravityCLI'),
     [switch]$InstallBuildTools,
@@ -79,7 +80,7 @@ $SidAuthUsers = 'S-1-5-11'
 $BootstrapFiles = @('Setup-DevTools.ps1', 'Test-DevTools.ps1')
 $BootstrapDir = 'setup'
 # Kit contents (copied into $root\setup when the kit is run from somewhere else).
-$KitItems = @('DevTools.State.psm1', 'Install-DevTools.ps1', 'Setup-DevTools.ps1', 'Install-AgentEnv.ps1', 'Install-AgentInstructions.ps1',
+$KitItems = @('DevTools.Lifecycle.ps1','DevTools.Settings.ps1','Get-DevToolsInventory.ps1','Update-DevToolsInventory.ps1','DevTools.State.psm1', 'Install-DevTools.ps1', 'Setup-DevTools.ps1', 'Install-AgentEnv.ps1', 'Install-AgentInstructions.ps1',
     'Install-DesktopApps.ps1', 'Install-AntigravityApp.ps1', 'Winget-Helpers.ps1', 'DevTools-Catalog.ps1', 'DevTools-Removal.ps1', 'Uninstall-DevTools.ps1', 'Uninstall-UserTools.ps1', 'Test-DevTools.ps1', 'Test-CodexComputerUse.ps1', 'codex-runtime-check.py', 'agent-instructions.md', 'README.md', 'SECURITY.md', 'LICENSE', 'agent-env')
 # winget exit codes treated as success: 0, already installed (0x8A150061), no applicable upgrade (0x8A15002B).
 $WingetOkCodes = @(0, -1978335135, -1978335189)
@@ -128,28 +129,25 @@ function Get-CheckedOutput([string]$Exe, [string[]]$Arguments) {
 }
 # Append $Dir to the END of Machine PATH, keeping %SystemRoot%-style entries and REG_EXPAND_SZ.
 function Add-MachinePath([string]$Dir) {
-    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
-    try {
-        $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $updated = Get-DevToolsPath $raw $Dir '' $true
-        $key.SetValue('Path', $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-    } finally { $key.Close() }
+    Update-DevToolsPathEntry SharedCore $Dir '' $true
     $env:Path = ((@($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $Dir.TrimEnd('\') }) + $Dir) -join ';')
 }
 function Initialize-WritersGroup {
     $group = Get-LocalGroup -Name $WritersGroup -ErrorAction SilentlyContinue
     if (!$group) {
         $group = New-LocalGroup -Name $WritersGroup -Description "Write access to shared caches in $root"
+        $script:createdGroupSid = $group.SID.Value
+        Save-Marker @{ WritersSid = $group.SID.Value }
         Write-Host "Created local group '$WritersGroup'."
     }
     $current = @(Get-LocalGroupMember -Group $group | ForEach-Object { $_.SID.Value })
     if ($Writers -eq 'AllUsers') {
         if ($current -notcontains $SidAuthUsers) {
-            Add-LocalGroupMember -Group $group -Member $SidAuthUsers
+            Update-DevToolsMembership $group $SidAuthUsers $true
             Write-Host "Added Authenticated Users to '$WritersGroup': every account on this machine can write shared caches (next sign-in)."
         }
     } elseif ($current -contains $SidAuthUsers) {
-        Remove-LocalGroupMember -Group $group -Member $SidAuthUsers
+        Update-DevToolsMembership $group $SidAuthUsers $false
         Write-Host "Removed Authenticated Users from '$WritersGroup' (Members mode)."
     }
     foreach ($name in $WriterMembers) {
@@ -157,7 +155,7 @@ function Initialize-WritersGroup {
         try { $sid = ([System.Security.Principal.NTAccount]$name).Translate([System.Security.Principal.SecurityIdentifier]).Value }
         catch { if ($name -match '^S-1-') { $sid = $name } else { Write-Warning "Account '$name' not found; skipped."; continue } }
         if ($current -notcontains $sid) {
-            Add-LocalGroupMember -Group $group -Member $sid
+            Update-DevToolsMembership $group $sid $true
             Write-Host "Added '$name' to '$WritersGroup' (takes effect at next sign-in)."
         }
     }
@@ -169,6 +167,14 @@ function Initialize-WritersGroup {
 function Install-WingetPackage([string]$Exe, [string]$Id, [string[]]$Extra = @()) {
     $absent = $false
     $installed = @(Get-WingetInstalledVersion $Exe $Id ([ref]$absent))
+    if ($installed.Count -and !$inventory.ContainsKey($Id) -and $null -ne $preExisting) { $preExisting[$Id] = $true }
+    if ($absent -and $null -ne $preExisting) {
+        $preExisting.Remove($Id)
+        $inventory.Remove($Id)
+        if ($previousState.AdoptedPackages) {
+            $previousState.AdoptedPackages = @($previousState.AdoptedPackages | Where-Object { $_ -ne $Id })
+        }
+    }
     $target = Get-WingetCatalogVersion $Exe $Id
     if (!$target) { Write-Warning "Cannot resolve $Id version."; return $false }
     $build = $Id -eq $DevToolsBuildToolsId
@@ -190,9 +196,10 @@ function Install-WingetPackage([string]$Exe, [string]$Id, [string[]]$Extra = @()
     $wgArgs += $Extra
     & $Exe @wgArgs | Out-Host
     $installedExit = $LASTEXITCODE
-    if ($WingetOkCodes -notcontains $LASTEXITCODE) { Write-Warning "Check installation of $Id (exit $LASTEXITCODE)"; return $false }
+    if ($installedExit -eq 3010 -and $RunContext.Operation) { $RunContext.Operation.Restart = $true }
+    if ($installedExit -ne 3010 -and $WingetOkCodes -notcontains $installedExit) { Write-Warning "Check installation of $Id (exit $LASTEXITCODE)"; return $false }
     $after = @(Get-WingetInstalledVersion $Exe $Id | Where-Object { Test-VersionAtLeast $_ $target })
-    if ($absent -and $after.Count -and $installedExit -eq 0) {
+    if ($absent -and $after.Count -and $installedExit -in 0,3010) {
         $inventory[$Id] = $true
     }
     if (!$after.Count -or ($build -and !(Test-DevToolsCompiler))) {
@@ -222,6 +229,8 @@ if ($sac -eq 2) { Write-Warning 'Smart App Control is in evaluation mode; Window
 # C:\ lets Authenticated Users create folders, so a marker file alone proves nothing.
 # Later runs: $root must be owned by Administrators/SYSTEM.
 # First run: only adopt an existing $root if it contains NOTHING but the setup kit.
+$scriptLock = Enter-DevToolsLock
+try {
 $adoptFiles = @()
 $previousState = $null
 if (Test-Path -LiteralPath $root) {
@@ -253,8 +262,10 @@ if (Test-Path -LiteralPath $root) {
 
 foreach ($id in $previousState.OwnedPackages) { if ($id) { $inventory[$id] = $true } }
 $legacyFamilies = $previousState -and !$previousState.PSObject.Properties['ToolFamilies']
-$writerSid = ''
-if ($ShareCaches) { $writerSid = Initialize-WritersGroup }
+$writerSid = $previousState.WritersSid
+$createdGroupSid = $previousState.CreatedGroupSid
+$preExisting = @{}
+foreach ($id in $previousState.PreExistingPackages) { if ($id) { $preExisting[$id] = $true } }
 
 New-DevDir $root
 foreach ($f in $adoptFiles) {
@@ -268,8 +279,12 @@ function Save-Marker([hashtable]$Extra = @{}) {
     $data = [ordered]@{ ShareCaches = [bool]$ShareCaches; WritersMode = $(if ($ShareCaches) { $Writers } else { '' }); WritersGroup = $(if ($ShareCaches) { $WritersGroup } else { '' }); WritersSid = $writerSid }
     # Preserve the state of families installed in previous runs when they are not selected today.
     $data['AgentInstructions'] = $false
-    $data['SchemaVersion'] = 2
+    $data['SchemaVersion'] = 3
+    $data['CreatedGroupSid'] = $createdGroupSid
+    $data['PreExistingPackages'] = @($preExisting.Keys | Sort-Object)
+    $data['AdoptedPackages'] = @($previousState.AdoptedPackages | Where-Object { $_ -and $inventory.ContainsKey($_) })
     $data['CoreInstalled'] = [bool]$previousState
+    $data['LegacyPaths'] = [bool]($previousState -and ($previousState.SchemaVersion -lt 3 -or $previousState.LegacyPaths))
     $data['LegacySettings'] = [bool]($previousState -and (!$previousState.SchemaVersion -or $previousState.LegacySettings))
     $data['OwnedPackages'] = @($inventory.Keys | Sort-Object)
     $data['RequireSymlink'] = [bool]$EnableDeveloperMode
@@ -284,7 +299,17 @@ function Save-Marker([hashtable]$Extra = @{}) {
     foreach ($k in $Extra.Keys) { $data[$k] = $Extra[$k] }
     Write-DevToolsState $marker $data
 }
+Backup-DevToolsMarker $marker $previousState
 Save-Marker
+if ($RunContext -and !$RunContext.Operation) {
+    $RunContext.Operation = Start-DevToolsOperation $root Install $RunContext.Components $RunContext.Options
+    if (!$RunContext.Operation) { throw 'Resolve interrupted maintenance before continuing.' }
+}
+Save-DevToolsOperation $root $RunContext.Operation SharedCore
+if ($ShareCaches) {
+    $writerSid = Initialize-WritersGroup
+    Save-Marker
+}
 
 # Kit run from elsewhere (USB, Downloads, git clone...) -> copy it into $root\setup so that
 # Install-AgentEnv / Test / later runs use the admin-owned copy.
@@ -453,19 +478,9 @@ if ($ShareCaches) {
 # ---------------------------------------------------------------------------
 # 6. Windows settings: long paths, Developer Mode (symlinks for standard users)
 # ---------------------------------------------------------------------------
-$fsKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
-if ((Get-ItemProperty -Path $fsKey -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled -ne 1) {
-    Set-ItemProperty -Path $fsKey -Name LongPathsEnabled -Value 1 -Type DWord
-    Write-Host 'Enabled Win32 long paths.'
-}
+Update-DevToolsWindows -DeveloperMode:$EnableDeveloperMode
 $devKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
 $devMode = (Get-ItemProperty -Path $devKey -Name AllowDevelopmentWithoutDevLicense -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense -eq 1
-if ($EnableDeveloperMode -and !$devMode) {
-    if (!(Test-Path -LiteralPath $devKey)) { New-Item -Path $devKey | Out-Null }
-    New-ItemProperty -Path $devKey -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
-    $devMode = $true
-    Write-Host 'Enabled Developer Mode (unprivileged symlinks).'
-}
 if ($ShareCaches -and !$devMode) { Write-Warning 'Developer Mode is off: Hugging Face cache cannot use symlinks and will duplicate model files. Rerun with -EnableDeveloperMode.' }
 
 # ---------------------------------------------------------------------------
@@ -485,6 +500,7 @@ if ($ToolFamilies.Count -or $InstallBuildTools) {
         Update-WingetCatalog $winget.Source
         foreach ($family in $ToolFamilies) {
             foreach ($id in $DevToolsWinget[$family]) {
+                Save-DevToolsOperation $root $RunContext.Operation $id
                 if (!(Install-WingetPackage $winget.Source $id)) { $failed += $id; $failedFamilies += $family }
                 Save-Marker
             }
@@ -495,6 +511,7 @@ if ($ToolFamilies.Count -or $InstallBuildTools) {
             Set-DevToolsVariable 'AGY_CLI_DISABLE_AUTO_UPDATE' 'true'
         }
         if ($InstallBuildTools) {
+            Save-DevToolsOperation $root $RunContext.Operation BuildTools
             $ok = Install-WingetPackage $winget.Source $DevToolsBuildToolsId @('--override', '--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
             Save-Marker
             if (!$ok) { $failed += 'Visual Studio Build Tools'; $failedFamilies += 'BuildTools' }
@@ -545,7 +562,7 @@ if (($ToolFamilies -contains 'Development' -or $GitAutoCrlf -or $SharedRepoRoots
         # '/*' matches every repo below it (Git >= 2.46).
         $pattern = ($repoRoot.TrimEnd('\', '/') -replace '\\', '/') + '/*'
         if ($safeDirs -notcontains $pattern) {
-            Invoke-Checked $git @('config', '--system', '--add', 'safe.directory', $pattern)
+            Update-DevToolsSafeDirectory $git $pattern
             Write-Host "git safe.directory += $pattern"
         }
     }
@@ -579,3 +596,4 @@ if ($failed.Count) {
     foreach ($failure in $failed) { $Failures.Add($failure) }
 }
 Write-Host 'Run Test-DevTools.ps1 in a NON-elevated PowerShell for each account.'
+} finally { Exit-DevToolsLock $scriptLock }

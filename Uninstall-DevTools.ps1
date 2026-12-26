@@ -174,14 +174,21 @@ function Remove-WingetFamily([string]$Family) {
         elseif ($LASTEXITCODE -ne 0) { $failures += "$id (exit $LASTEXITCODE)"; continue }
         $remaining = @($state.OwnedPackages | Where-Object { $_ -and $_ -ne $id })
         $state | Add-Member -NotePropertyName OwnedPackages -NotePropertyValue $remaining -Force
+        if ($state.AdoptedPackages) { $state.AdoptedPackages = @($state.AdoptedPackages | Where-Object { $_ -ne $id }) }
         Write-DevToolsState $marker $state
     }
     if ($failures.Count) { throw ('Uninstall failed: ' + ($failures -join ', ')) }
 }
 
+function Restore-DedicatedPath($Family, $Dir) {
+    if ((Get-DevToolsJournal).Entries | Where-Object Name -eq "DedicatedPath.$Dir") {
+        Update-DevToolsPathEntry $Family $Dir '' $false -Restore
+    } elseif ($state.SchemaVersion -lt 3 -or $state.LegacyPaths) { Remove-MachinePaths @($Dir) }
+}
+
 function Remove-SharedAgentEnv {
     $envDir = Join-Path $DevToolsRoot 'envs\agent'
-    Remove-MachinePaths @((Join-Path $envDir 'Scripts'))
+    Restore-DedicatedPath AgentEnv (Join-Path $envDir 'Scripts')
     Remove-MachineVariable 'DEVTOOLS_AGENT_PYTHON' (Join-Path $envDir 'Scripts\python.exe')
     Remove-DevToolsDirectory $DevToolsRoot 'envs\agent'
     Remove-DevToolsFile $DevToolsRoot 'bin\agent-python'
@@ -192,7 +199,7 @@ function Remove-SharedCore([bool]$CleanSettings) {
     $bin = Join-Path $DevToolsRoot 'bin'
     $pythonDir = Join-Path $DevToolsRoot 'python'
     if (Test-Path -LiteralPath (Join-Path $DevToolsRoot 'envs\agent') -PathType Container) { throw 'Remove the shared agent environment first.' }
-    Remove-MachinePaths @($bin)
+    Restore-DedicatedPath SharedCore $bin
     Remove-MachineVariable 'UV_PYTHON_INSTALL_DIR' $pythonDir
     Remove-MachineVariable 'UV_PYTHON_BIN_DIR' $bin
     Remove-MachineVariable 'UV_PYTHON_DOWNLOADS' 'never'
@@ -208,6 +215,9 @@ function Remove-SharedCore([bool]$CleanSettings) {
         Remove-MachineVariable 'UV_LINK_MODE' 'hardlink'
         Remove-MachineVariable 'PIP_REQUIRE_VIRTUALENV' '1'
         Remove-MachineVariable 'PYTHONUTF8' '1'
+        Restore-DevToolsWriters $state
+        if (!$managed.Count) { Update-DevToolsWindows -Restore }
+        else { Write-Warning 'Keeping Windows settings while other tool families remain. Repeat SharedCore settings cleanup after removing them.' }
     }
 }
 
@@ -225,6 +235,9 @@ if ($showSelector) {
 }
 if (!$selected.Count) { Write-Host 'No tool families selected.'; return }
 
+$maintenanceLock = Enter-DevToolsLock
+$operation = $null
+try {
 Assert-DevToolsRoot
 $marker = Join-Path $DevToolsRoot '.devtools-managed'
 $state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -237,11 +250,16 @@ if ($showSelector -and !$WhatIfPreference) {
 }
 if (!$PSCmdlet.ShouldProcess('DevTools installation and selected existing user profiles', $summary)) { return }
 
+$options = [ordered]@{ Settings = @($clean | Sort-Object); IncludeExisting = [bool]$RemovePreExistingPackages }
+$operation = Start-DevToolsOperation $DevToolsRoot Uninstall $selected $options
+if (!$operation) { exit 3 }
+Backup-DevToolsMarker $marker $state
+
 # Refresh the user-removal helper in the trusted kit before queuing work for other accounts.
 $kit = Get-DevToolsChildPath $DevToolsRoot 'setup'
 if (!(Test-Path -LiteralPath $kit -PathType Container)) { New-Item -ItemType Directory -Path $kit | Out-Null }
 if ($PSScriptRoot -ine $kit) {
-    foreach ($file in @('DevTools.State.psm1','Uninstall-UserTools.ps1','DevTools-Removal.ps1','Uninstall-DevTools.ps1','DevTools-Catalog.ps1','Winget-Helpers.ps1','Install-DesktopApps.ps1')) {
+    foreach ($file in @('DevTools.Lifecycle.ps1','DevTools.Settings.ps1','DevTools.State.psm1','Uninstall-UserTools.ps1','DevTools-Removal.ps1','Uninstall-DevTools.ps1','DevTools-Catalog.ps1','Winget-Helpers.ps1','Install-DesktopApps.ps1')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $kit -Force
     }
 }
@@ -258,11 +276,18 @@ if (!$state.PSObject.Properties['ToolFamilies']) {
 }
 # Shared core is processed last, after the dependent environment has been removed.
 foreach ($family in @($selected | Where-Object { $_ -ne 'SharedCore' }) + @($selected | Where-Object { $_ -eq 'SharedCore' })) {
+    if ($operation.Completed -contains $family) { continue }
+    Save-DevToolsOperation $DevToolsRoot $operation $family
     try {
         if ($family -in @('Development','Documents','AntigravityCLI','BuildTools')) {
             if ($family -eq 'Development') {
                 $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
                 if (Test-Path -LiteralPath $git) {
+                    foreach ($entry in (Get-DevToolsJournal).Entries) {
+                        if ($entry.Name.StartsWith('SafeDirectory.')) {
+                            Update-DevToolsSafeDirectory $git $entry.Name.Substring(14) -Restore
+                        }
+                    }
                     Update-DevToolsGit $git 'core.longpaths' -Restore
                     Update-DevToolsGit $git 'core.autocrlf' -Restore
                 }
@@ -299,12 +324,14 @@ foreach ($family in @($selected | Where-Object { $_ -ne 'SharedCore' }) + @($sel
         $needsUserWork = $family -in @('Claude','Codex','AntigravityApp','AgentInstructions') -or ($clean -contains $family -and $family -in @('Development','Documents','AntigravityCLI','SharedCore'))
         if ($needsUserWork -and $sids.Count) {
             $pending = @($pending | Where-Object { $_.Family -ne $family })
-            $pending += [pscustomobject]@{ Family = $family; Id = [guid]::NewGuid().ToString('N'); RemoveSettings = ($clean -contains $family); Sids = @($sids) }
+            $pending += [pscustomobject]@{ Family = $family; Id = $operation.Id; RemoveSettings = ($clean -contains $family); Sids = @($sids) }
             Set-DevToolsUserRemovals $pending
         }
         $state | Add-Member -NotePropertyName ToolFamilies -NotePropertyValue @($managed | Sort-Object -Unique) -Force
         $state | Add-Member -NotePropertyName FailedFamilies -NotePropertyValue @($state.FailedFamilies | Where-Object { $_ -and $_ -ne $family }) -Force
         Write-DevToolsState $marker $state
+        $operation.Completed += $family
+        Save-DevToolsOperation $DevToolsRoot $operation $family
         $removed += $family
         Write-Host "Processed $family."
     } catch {
@@ -320,4 +347,13 @@ if ($pending.Count) {
 }
 Write-Host ('Processed families: ' + ($removed -join ', '))
 Write-Host 'Shared caches, models and project files were retained. Sign out/in to refresh PATH.'
-if ($failed.Count) { Write-Warning ('Requires retry: ' + ($failed -join ', ')); exit 1 }
+if ($failed.Count) {
+    Save-DevToolsOperation $DevToolsRoot $operation Finish RecoveryRequired $failed
+    Write-Warning ('Requires retry: ' + ($failed -join ', '))
+    exit 3
+}
+Save-DevToolsOperation $DevToolsRoot $operation Finish Completed
+} catch {
+    if ($operation) { Save-DevToolsOperation $DevToolsRoot $operation $operation.Step RecoveryRequired @($_.Exception.GetType().Name) }
+    throw
+} finally { Exit-DevToolsLock $maintenanceLock }

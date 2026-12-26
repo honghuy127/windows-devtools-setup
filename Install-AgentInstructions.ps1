@@ -25,6 +25,8 @@ $source = Join-Path $PSScriptRoot 'agent-instructions.md'
 $begin = '<!-- BEGIN DevTools shared environment (managed by C:\DevTools\setup\Install-AgentInstructions.ps1; edit agent-instructions.md there) -->'
 $end = '<!-- END DevTools shared environment -->'
 
+$scriptLock = Enter-DevToolsLock
+try {
 if ($PSScriptRoot -ine 'C:\DevTools\setup') { throw "Run this script from C:\DevTools\setup, not from $PSScriptRoot." }
 $body = ([IO.File]::ReadAllText($source, [Text.Encoding]::UTF8)).Trim()
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -106,3 +108,4 @@ if (!$Remove -and !$Users.Count) {
     Clear-DevToolsUserRemovals @('AgentInstructions')
 }
 Write-Host 'Done. New Claude Code / Codex / Antigravity sessions pick this up automatically (restart running sessions).'
+} finally { Exit-DevToolsLock $scriptLock }
