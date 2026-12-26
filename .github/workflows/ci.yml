@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = $false
-          Get-ChildItem -Recurse -Filter *.ps1 -File | ForEach-Object {
+          Get-ChildItem -Recurse -Include *.ps1,*.psm1 -File | ForEach-Object {
             $t = $null; $e = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e)
             foreach ($err in $e) { "::error file=$($_.Name),line=$($err.Extent.StartLineNumber)::$($err.Message)"; $failed = $true }
@@ -41,12 +41,20 @@ jobs:
         shell: powershell
         run: |
           $failed = $false
-          Get-ChildItem -Recurse -Filter *.ps1 -File | ForEach-Object {
+          Get-ChildItem -Recurse -Include *.ps1,*.psm1 -File | ForEach-Object {
             $t = $null; $e = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e)
             foreach ($err in $e) { "::error file=$($_.Name),line=$($err.Extent.StartLineNumber)::$($err.Message)"; $failed = $true }
           }
           if ($failed) { exit 1 }
+
+      - name: Offline lifecycle regression (PowerShell 7)
+        shell: pwsh
+        run: .\tests\Regression.ps1
+
+      - name: Offline lifecycle regression (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tests\Regression.ps1
 
       - name: PSScriptAnalyzer (errors fail the build, warnings are reported)
         shell: pwsh

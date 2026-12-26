@@ -41,7 +41,6 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'DevTools-Catalog.ps1')
-. (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
 $componentLabels = $DevToolsComponentLabels
 
 function Select-Components([System.Collections.IDictionary]$Labels, [string[]]$Selected) {
@@ -144,7 +143,7 @@ $wrapperOnly = @('Interactive', 'NonInteractive', 'Components', 'PrivateCaches',
 $setupParams = @{}
 foreach ($k in $PSBoundParameters.Keys) { if ($wrapperOnly -notcontains $k) { $setupParams[$k] = $PSBoundParameters[$k] } }
 $existingMarker = 'C:\DevTools\.devtools-managed'
-$existing = if (Test-Path -LiteralPath $existingMarker) { Get-Content -LiteralPath $existingMarker -Raw | ConvertFrom-Json }
+$existing = if (Test-Path -LiteralPath $existingMarker) { Get-Content -LiteralPath $existingMarker -Raw -Encoding UTF8 | ConvertFrom-Json }
 if ($existing -and !$PSBoundParameters.ContainsKey('PrivateCaches')) { $setupParams['ShareCaches'] = [bool]$existing.ShareCaches }
 elseif (!$PrivateCaches) { $setupParams['ShareCaches'] = $true }
 if ($existing.ShareCaches) {
@@ -156,12 +155,17 @@ $setupParams['ToolFamilies'] = @($selected | Where-Object { $_ -in @('Developmen
 $setupParams['InstallBuildTools'] = $selected -contains 'BuildTools'
 Write-Host ('Selected optional components: ' + $(if ($selected.Count) { $selected -join ', ' } else { '(none)' }))
 
-Clear-DevToolsUserRemovals (@($selected) + 'SharedCore')
+$issues = [Collections.Generic.List[string]]::new()
+$setupParams['Failures'] = $issues
 & (Join-Path $PSScriptRoot 'Setup-DevTools.ps1') @setupParams
 $kit = 'C:\DevTools\setup'   # Setup copied the kit here if it was run from elsewhere
 if ($selected -contains 'AgentEnv') { & (Join-Path $kit 'Install-AgentEnv.ps1') }
 if ($selected -contains 'AgentInstructions') { & (Join-Path $kit 'Install-AgentInstructions.ps1') }
 $desktopFamilies = @($selected | Where-Object { $_ -in @('Claude', 'Codex', 'AntigravityApp') })
-if ($desktopFamilies.Count) { & (Join-Path $kit 'Install-DesktopApps.ps1') -DesktopFamilies $desktopFamilies }
+if ($desktopFamilies.Count) { & (Join-Path $kit 'Install-DesktopApps.ps1') -DesktopFamilies $desktopFamilies -Failures $issues }
+if ($issues.Count) {
+    Write-Warning ('Incomplete installation: ' + ($issues -join ', '))
+    exit 2
+}
 Write-Host ''
 Write-Host 'Setup run finished. Review any warnings. Every user: sign out/in, then run (non-elevated):  C:\DevTools\setup\Test-DevTools.ps1'

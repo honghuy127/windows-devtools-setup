@@ -15,6 +15,7 @@ The kit is copied to C:\DevTools\setup.
 param(
     [switch]$ShareCaches,
     [switch]$SkipExtras,
+    [System.Collections.Generic.List[string]]$Failures,
     [ValidateSet('Development', 'Documents', 'AntigravityCLI')]
     [AllowEmptyCollection()][string[]]$ToolFamilies = @('Development', 'Documents', 'AntigravityCLI'),
     [switch]$InstallBuildTools,
@@ -78,10 +79,12 @@ $SidAuthUsers = 'S-1-5-11'
 $BootstrapFiles = @('Setup-DevTools.ps1', 'Test-DevTools.ps1')
 $BootstrapDir = 'setup'
 # Kit contents (copied into $root\setup when the kit is run from somewhere else).
-$KitItems = @('Install-DevTools.ps1', 'Setup-DevTools.ps1', 'Install-AgentEnv.ps1', 'Install-AgentInstructions.ps1',
+$KitItems = @('DevTools.State.psm1', 'Install-DevTools.ps1', 'Setup-DevTools.ps1', 'Install-AgentEnv.ps1', 'Install-AgentInstructions.ps1',
     'Install-DesktopApps.ps1', 'Install-AntigravityApp.ps1', 'Winget-Helpers.ps1', 'DevTools-Catalog.ps1', 'DevTools-Removal.ps1', 'Uninstall-DevTools.ps1', 'Uninstall-UserTools.ps1', 'Test-DevTools.ps1', 'Test-CodexComputerUse.ps1', 'codex-runtime-check.py', 'agent-instructions.md', 'README.md', 'SECURITY.md', 'LICENSE', 'agent-env')
 # winget exit codes treated as success: 0, already installed (0x8A150061), no applicable upgrade (0x8A15002B).
 $WingetOkCodes = @(0, -1978335135, -1978335189)
+. (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
+$inventory = @{}
 $resolvedWingetVersions = @{}
 if ($SkipExtras) { $ToolFamilies = @() }
 
@@ -112,10 +115,6 @@ function New-DevDir([string]$Path, [string]$WriterSid = '') {
     } else { New-Item -ItemType Directory -Path $Path | Out-Null }
     Set-DevAcl $Path $WriterSid
 }
-function Set-MachineVar([string]$Name, [string]$Value) {
-    [Environment]::SetEnvironmentVariable($Name, $Value, 'Machine')   # also broadcasts WM_SETTINGCHANGE
-    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
-}
 function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     & $Exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
@@ -132,8 +131,8 @@ function Add-MachinePath([string]$Dir) {
     $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
     try {
         $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $parts = @($raw -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $Dir.TrimEnd('\') })
-        $key.SetValue('Path', (($parts + $Dir) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        $updated = Get-DevToolsPath $raw $Dir '' $true
+        $key.SetValue('Path', $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
     } finally { $key.Close() }
     $env:Path = ((@($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $Dir.TrimEnd('\') }) + $Dir) -join ';')
 }
@@ -168,16 +167,19 @@ function Initialize-WritersGroup {
     $group.SID.Value
 }
 function Install-WingetPackage([string]$Exe, [string]$Id, [string[]]$Extra = @()) {
-    $installed = @(Get-WingetInstalledVersion $Exe $Id)
+    $absent = $false
+    $installed = @(Get-WingetInstalledVersion $Exe $Id ([ref]$absent))
     $target = Get-WingetCatalogVersion $Exe $Id
-    if ($target) { $resolvedWingetVersions[$Id] = $target }
-    elseif ($installed.Count) {
-        Write-Warning "Could not check the latest version of $Id. Keeping the installed package."
-        return $false
-    }
+    if (!$target) { Write-Warning "Cannot resolve $Id version."; return $false }
+    $build = $Id -eq $DevToolsBuildToolsId
     foreach ($current in $installed) {
         if (Test-VersionAtLeast $current $target) {
-            Write-Host "$Id $current is already installed (latest: $target). Skipping installer."
+            if ($build -and !(Test-DevToolsCompiler)) {
+                Write-Warning 'Add the C++ workload to the existing Build Tools instance in Visual Studio Installer.'
+                return $false
+            }
+            $resolvedWingetVersions[$Id] = $current
+            Write-Host "$Id $current is current."
             return $true
         }
     }
@@ -187,7 +189,17 @@ function Install-WingetPackage([string]$Exe, [string]$Id, [string[]]$Extra = @()
     # Out-Host: keep winget output out of the function's return value (true/false).
     $wgArgs += $Extra
     & $Exe @wgArgs | Out-Host
+    $installedExit = $LASTEXITCODE
     if ($WingetOkCodes -notcontains $LASTEXITCODE) { Write-Warning "Check installation of $Id (exit $LASTEXITCODE)"; return $false }
+    $after = @(Get-WingetInstalledVersion $Exe $Id | Where-Object { Test-VersionAtLeast $_ $target })
+    if ($absent -and $after.Count -and $installedExit -eq 0) {
+        $inventory[$Id] = $true
+    }
+    if (!$after.Count -or ($build -and !(Test-DevToolsCompiler))) {
+        Write-Warning "Could not verify $Id after installation."
+        return $false
+    }
+    $resolvedWingetVersions[$Id] = $after[0]
     $true
 }
 
@@ -218,7 +230,7 @@ if (Test-Path -LiteralPath $root) {
     if (Test-Path -LiteralPath $marker -PathType Leaf) {
         $owner = (Get-Acl -LiteralPath $root).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
         if ($owner -notin @($SidAdmins, $SidSystem)) { throw "$root has a marker but is owned by $owner, not Administrators. Possible tampering; inspect manually." }
-        $previousState = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+        $previousState = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
         if ([bool]$previousState.ShareCaches -ne [bool]$ShareCaches) { throw "Existing setup has ShareCaches=$($previousState.ShareCaches). Do not switch cache mode in place; review/migrate caches manually." }
     } else {
         $isReparse = { param($i) [bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint) }
@@ -239,6 +251,8 @@ if (Test-Path -LiteralPath $root) {
     }
 }
 
+foreach ($id in $previousState.OwnedPackages) { if ($id) { $inventory[$id] = $true } }
+$legacyFamilies = $previousState -and !$previousState.PSObject.Properties['ToolFamilies']
 $writerSid = ''
 if ($ShareCaches) { $writerSid = Initialize-WritersGroup }
 
@@ -254,8 +268,13 @@ function Save-Marker([hashtable]$Extra = @{}) {
     $data = [ordered]@{ ShareCaches = [bool]$ShareCaches; WritersMode = $(if ($ShareCaches) { $Writers } else { '' }); WritersGroup = $(if ($ShareCaches) { $WritersGroup } else { '' }); WritersSid = $writerSid }
     # Preserve the state of families installed in previous runs when they are not selected today.
     $data['AgentInstructions'] = $false
+    $data['SchemaVersion'] = 2
+    $data['CoreInstalled'] = [bool]$previousState
+    $data['LegacySettings'] = [bool]($previousState -and (!$previousState.SchemaVersion -or $previousState.LegacySettings))
+    $data['OwnedPackages'] = @($inventory.Keys | Sort-Object)
+    $data['RequireSymlink'] = [bool]$EnableDeveloperMode
     if ($previousState) {
-        foreach ($name in @('UvVersion', 'PythonVersion', 'ToolFamilies', 'AntigravityCliVersion', 'AgentInstructions', 'CoreInstalled')) {
+        foreach ($name in @('UvVersion', 'PythonVersion', 'ToolFamilies', 'AntigravityCliVersion', 'AgentInstructions', 'CoreInstalled', 'FailedFamilies', 'RequireBrowser', 'AgentEnvInstalled')) {
             if ($previousState.PSObject.Properties[$name]) { $data[$name] = $previousState.$name }
         }
         if (!$previousState.PSObject.Properties['AgentInstructions']) {
@@ -263,7 +282,7 @@ function Save-Marker([hashtable]$Extra = @{}) {
         }
     }
     foreach ($k in $Extra.Keys) { $data[$k] = $Extra[$k] }
-    $data | ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
+    Write-DevToolsState $marker $data
 }
 Save-Marker
 
@@ -364,15 +383,15 @@ Write-Host $uvOut
 # 3. Machine environment variables. PATH first so the later broadcasts cover it.
 # ---------------------------------------------------------------------------
 Add-MachinePath $bin
-Set-MachineVar 'UV_PYTHON_INSTALL_DIR' $python
-Set-MachineVar 'UV_PYTHON_BIN_DIR' $bin
-Set-MachineVar 'UV_PYTHON_DOWNLOADS' 'never'
-Set-MachineVar 'UV_LINK_MODE' 'hardlink'
+Set-DevToolsVariable 'UV_PYTHON_INSTALL_DIR' $python
+Set-DevToolsVariable 'UV_PYTHON_BIN_DIR' $bin
+Set-DevToolsVariable 'UV_PYTHON_DOWNLOADS' 'never'
+Set-DevToolsVariable 'UV_LINK_MODE' 'hardlink'
 # Keep pip from installing outside a venv (into each user's %APPDATA%) - agents tend to do that.
-Set-MachineVar 'PIP_REQUIRE_VIRTUALENV' '1'
+Set-DevToolsVariable 'PIP_REQUIRE_VIRTUALENV' '1'
 # On non-UTF-8 locales (e.g. ja-JP / cp932) Python's open()/subprocess default to the ANSI code page
 # -> breaks Vietnamese/CJK text. UTF-8 mode only affects Python, not the Windows locale.
-Set-MachineVar 'PYTHONUTF8' '1'
+Set-DevToolsVariable 'PYTHONUTF8' '1'
 
 # ---------------------------------------------------------------------------
 # 4. Shared Python. The elevated process uses its own cache, never the user-writable shared cache.
@@ -397,7 +416,7 @@ try {
         $exe = Join-Path $bin $alias
         if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $pythonReady = $false; break }
         try {
-            $details = (Get-CheckedOutput $exe @('-I', '-c', 'import sys; print(".".join(map(str,sys.version_info[:3]))); print(sys.base_prefix)')) -split '\r?\n'
+            $details = (Get-CheckedOutput $exe @('-I', '-c', "import sys; print('.'.join(map(str,sys.version_info[:3]))); print(sys.base_prefix)")) -split '\r?\n'
             if ($details.Count -ne 2 -or $details[0] -notlike "$($Pinned.Python).*" -or
                 !(Test-VersionAtLeast $details[0] $pythonResolved) -or $details[1] -notlike "$python\*" -or
                 ($existingPythonVersion -and $details[0] -ne $existingPythonVersion)) { $pythonReady = $false; break }
@@ -423,7 +442,7 @@ Write-Host $pyOut
 # 5. Shared caches
 # ---------------------------------------------------------------------------
 if ($ShareCaches) {
-    foreach ($name in $cacheDirs.Keys) { Set-MachineVar $cacheDirs[$name] (Join-Path $cache $name) }
+    foreach ($name in $cacheDirs.Keys) { Set-DevToolsVariable $cacheDirs[$name] (Join-Path $cache $name) }
     $who = if ($Writers -eq 'AllUsers') { 'every account on this machine (incl. agent sandbox accounts)' } else { 'its members' }
     Write-Warning "Shared caches are writable by '$WritersGroup' = $who. Code running as any of them can alter packages used by the others. Never run project code elevated."
 } else {
@@ -452,30 +471,33 @@ if ($ShareCaches -and !$devMode) { Write-Warning 'Developer Mode is off: Hugging
 # ---------------------------------------------------------------------------
 # 7. Extra tools via winget (machine scope)
 # ---------------------------------------------------------------------------
+Save-Marker @{ CoreInstalled = $true; UvVersion = $uvVersion; PythonVersion = $pythonResolved }
+$previousState = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+Clear-DevToolsUserRemovals @('SharedCore')
 $failed = @()
+$requested = @($ToolFamilies)
+if ($InstallBuildTools) { $requested += 'BuildTools' }
+$failedFamilies = @($previousState.FailedFamilies | Where-Object { $_ -and $_ -notin $requested })
 if ($ToolFamilies.Count -or $InstallBuildTools) {
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-    if (!$winget) { Write-Warning 'winget not found; install/update App Installer and rerun for extras.'; $failed += 'winget' }
+    if (!$winget) { Write-Warning 'winget not found; install/update App Installer and rerun for extras.'; $failed += 'winget'; $failedFamilies += $requested }
     else {
         Update-WingetCatalog $winget.Source
         foreach ($family in $ToolFamilies) {
             foreach ($id in $DevToolsWinget[$family]) {
-                if (!(Install-WingetPackage $winget.Source $id)) { $failed += $id }
+                if (!(Install-WingetPackage $winget.Source $id)) { $failed += $id; $failedFamilies += $family }
+                Save-Marker
             }
         }
-        if ($ToolFamilies -contains 'Development') {
-            # The shared System VS Code is updated by rerunning the machine-wide setup.
-            $vscodePolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\VSCode'
-            if (!(Test-Path -LiteralPath $vscodePolicy)) { New-Item -Path $vscodePolicy -Force | Out-Null }
-            New-ItemProperty -Path $vscodePolicy -Name 'UpdateMode' -PropertyType String -Value 'none' -Force | Out-Null
-        }
-        if ($ToolFamilies -contains 'AntigravityCLI') {
+        if ($resolvedWingetVersions.ContainsKey('Microsoft.VisualStudioCode')) { Update-DevToolsPolicy }
+        if ($resolvedWingetVersions.ContainsKey('Google.AntigravityCLI')) {
             # The shared agy executable is updated by rerunning setup.
-            Set-MachineVar 'AGY_CLI_DISABLE_AUTO_UPDATE' 'true'
+            Set-DevToolsVariable 'AGY_CLI_DISABLE_AUTO_UPDATE' 'true'
         }
         if ($InstallBuildTools) {
             $ok = Install-WingetPackage $winget.Source $DevToolsBuildToolsId @('--override', '--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
-            if (!$ok) { $failed += 'Visual Studio Build Tools' }
+            Save-Marker
+            if (!$ok) { $failed += 'Visual Studio Build Tools'; $failedFamilies += 'BuildTools' }
         }
     }
 }
@@ -485,7 +507,7 @@ if ($ToolFamilies.Count -or $InstallBuildTools) {
 # ---------------------------------------------------------------------------
 if ($ToolFamilies -contains 'Documents') {
     foreach ($dir in @((Join-Path $env:ProgramFiles 'LibreOffice\program'), (Join-Path $env:ProgramFiles 'Pandoc'), (Join-Path $env:ProgramFiles 'Tesseract-OCR'))) {
-        if (Test-Path -LiteralPath $dir) { Add-MachinePath $dir }
+        if (Test-Path -LiteralPath $dir) { Update-DevToolsDocumentPath $dir }
     }
     $tessdata = Join-Path $env:ProgramFiles 'Tesseract-OCR\tessdata'
     if (Test-Path -LiteralPath $tessdata) {
@@ -516,8 +538,8 @@ if ($ToolFamilies -contains 'Documents') {
 # ---------------------------------------------------------------------------
 $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
 if (($ToolFamilies -contains 'Development' -or $GitAutoCrlf -or $SharedRepoRoots.Count) -and (Test-Path -LiteralPath $git)) {
-    Invoke-Checked $git @('config', '--system', 'core.longpaths', 'true')
-    if ($GitAutoCrlf) { Invoke-Checked $git @('config', '--system', 'core.autocrlf', $GitAutoCrlf) }
+    Update-DevToolsGit $git 'core.longpaths' 'true'
+    if ($GitAutoCrlf) { Update-DevToolsGit $git 'core.autocrlf' $GitAutoCrlf }
     $safeDirs = @(& $git config --system --get-all safe.directory 2>$null)
     foreach ($repoRoot in $SharedRepoRoots) {
         # '/*' matches every repo below it (Git >= 2.46).
@@ -529,25 +551,31 @@ if (($ToolFamilies -contains 'Development' -or $GitAutoCrlf -or $SharedRepoRoots
     }
 } elseif ($ToolFamilies -contains 'Development' -or $GitAutoCrlf -or $SharedRepoRoots.Count) {
     Write-Warning 'git.exe not found; skipped system git config.'
-    $failed += 'git config'
+    $failed += 'git config'; $failedFamilies += 'Development'
 }
 
 $managedFamilies = @($previousState.ToolFamilies | Where-Object { $_ })
-if ($previousState -and !$previousState.PSObject.Properties['ToolFamilies']) {
+if ($legacyFamilies) {
     # Migrate the old marker, which only tracked core and Antigravity CLI versions.
     if (Test-Path -LiteralPath $git) { $managedFamilies += 'Development' }
     if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Tesseract-OCR\tessdata')) { $managedFamilies += 'Documents' }
     if ($previousState.AntigravityCliVersion) { $managedFamilies += 'AntigravityCLI' }
 }
-$managedFamilies += $ToolFamilies
-if ($InstallBuildTools) { $managedFamilies += 'BuildTools' }
+if (@($failed | Where-Object { $_ -like 'tessdata*' }).Count) { $failedFamilies += 'Documents' }
+$completed = @(Get-DevToolsCompletedFamilies $requested $failedFamilies)
+$managedFamilies = @($managedFamilies | Where-Object { $_ -notin $requested }) + $completed
 $markerUpdates = @{
     UvVersion = $uvVersion; PythonVersion = $pythonResolved
     ToolFamilies = @($managedFamilies | Sort-Object -Unique)
     CoreInstalled = $true
+    FailedFamilies = @($failedFamilies | Sort-Object -Unique)
 }
 if ($resolvedWingetVersions.ContainsKey('Google.AntigravityCLI')) { $markerUpdates['AntigravityCliVersion'] = $resolvedWingetVersions['Google.AntigravityCLI'] }
 Save-Marker $markerUpdates
+if ($completed.Count) { Clear-DevToolsUserRemovals $completed }
 Write-Host 'Core setup complete. Every user must sign out/in (and restart agents such as Codex) to pick up environment variables and group membership.'
-if ($failed.Count) { Write-Warning ('Extras requiring verification: ' + ($failed -join ', ')) }
+if ($failed.Count) {
+    if ($null -eq $Failures) { throw ('Setup incomplete: ' + ($failed -join ', ')) }
+    foreach ($failure in $failed) { $Failures.Add($failure) }
+}
 Write-Host 'Run Test-DevTools.ps1 in a NON-elevated PowerShell for each account.'

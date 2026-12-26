@@ -19,6 +19,8 @@ param(
     [switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
+
 $source = Join-Path $PSScriptRoot 'agent-instructions.md'
 $begin = '<!-- BEGIN DevTools shared environment (managed by C:\DevTools\setup\Install-AgentInstructions.ps1; edit agent-instructions.md there) -->'
 $end = '<!-- END DevTools shared environment -->'
@@ -32,18 +34,17 @@ function Update-Block([string]$Path) {
     $old = ''
     if (Test-Path -LiteralPath $Path) { $old = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) }
     elseif ($Remove) { return }
-    $pattern = '(?s)\r?\n?' + [regex]::Escape($begin) + '.*?' + [regex]::Escape($end) + '\r?\n?'
-    $rest = [regex]::Replace($old, $pattern, "`r`n").Trim()
+    $rest = Get-DevToolsPersonalText $old $begin $end
     if ($Remove) { $new = $rest }
     else {
         $block = "$begin`r`n$body`r`n$end"
         # Shared-environment block goes FIRST; the user's own text follows (read later = higher priority).
-        $new = if ($rest) { "$block`r`n`r`n$rest" } else { $block }
+        $new = if ($rest) { "$block`r`n`r`n$rest" } else { "$block`r`n" }
     }
-    if ($new.Trim() -eq $old.Trim()) { Write-Host "unchanged  $Path"; return }
+    if ($new -ceq $old) { Write-Host "unchanged  $Path"; return }
     if (!(Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     if ($old) { Copy-Item -LiteralPath $Path -Destination "$Path.bak" -Force }
-    [IO.File]::WriteAllText($Path, $new.TrimEnd() + "`r`n", $utf8)
+    [IO.File]::WriteAllText($Path, $new, $utf8)
     Write-Host ("{0}  {1}" -f $(if ($Remove) { 'removed' } else { 'updated' }), $Path)
 }
 
@@ -96,8 +97,12 @@ foreach ($p in $targets) {
 }
 $stateFile = 'C:\DevTools\.devtools-managed'
 if ((Test-Path -LiteralPath $stateFile) -and (!$Remove -or !$Users.Count)) {
-    $state = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
+    $state = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $state | Add-Member -NotePropertyName AgentInstructions -NotePropertyValue (!$Remove) -Force
-    $state | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $stateFile -Encoding UTF8
+    Write-DevToolsState $stateFile $state
+}
+if (!$Remove -and !$Users.Count) {
+    . (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
+    Clear-DevToolsUserRemovals @('AgentInstructions')
 }
 Write-Host 'Done. New Claude Code / Codex / Antigravity sessions pick this up automatically (restart running sessions).'

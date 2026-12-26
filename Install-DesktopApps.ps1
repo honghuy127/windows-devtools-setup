@@ -24,6 +24,7 @@ Existing user installations remain available. Use Uninstall-DevTools.ps1 to remo
 [CmdletBinding()]
 param(
     [switch]$Remove,
+    [System.Collections.Generic.List[string]]$Failures,
     [ValidateSet('Claude', 'Codex', 'AntigravityApp')]
     [string[]]$DesktopFamilies = @('Claude', 'Codex', 'AntigravityApp')
 )
@@ -46,7 +47,7 @@ $runName = 'DevToolsAntigravityApp'
 $taskName = 'DevTools-AntigravityInstall'
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Antigravity (DevTools).lnk'
 $failed = @()
-$previous = if (Test-Path -LiteralPath $stateFile) { Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json }
+$previous = if (Test-Path -LiteralPath $stateFile) { Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json }
 $provisioned = @($previous.Packages | Where-Object { $_ })
 $requested = @($provisioned + @($previous.RequestedPackages | Where-Object { $_ }) | Sort-Object -Unique)
 $antigravityRequested = [bool]$previous.AntigravityApp
@@ -54,15 +55,20 @@ $antigravityVersion = [string]$previous.AntigravityInstallerVersion
 $antigravityHash = [string]$previous.AntigravityInstallerHash
 $antigravityArch = [string]$previous.AntigravityInstallerArchitecture
 
+$selectedIds = @($Apps | ForEach-Object WingetId)
+if ($DesktopFamilies -contains 'AntigravityApp') { $selectedIds += 'Google.Antigravity' }
+$failedPackages = @($previous.FailedPackages | Where-Object { $_ -and $_ -notin $selectedIds })
+
 function Save-DesktopState {
-    [ordered]@{
+    Write-DevToolsState $stateFile ([ordered]@{
+        FailedPackages = @($failedPackages | Sort-Object -Unique)
         Packages = @($provisioned | Sort-Object -Unique)
         RequestedPackages = @($requested | Sort-Object -Unique)
         AntigravityApp = $antigravityRequested
         AntigravityInstallerVersion = $antigravityVersion
         AntigravityInstallerHash = $antigravityHash
         AntigravityInstallerArchitecture = $antigravityArch
-    } | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
+    })
 }
 
 function Get-Provisioned([string]$Package) {
@@ -105,9 +111,6 @@ if ($Remove) {
     else { Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue }
     return
 }
-
-# Standalone desktop installation also supersedes pending removals for the selected apps.
-Clear-DevToolsUserRemovals $DesktopFamilies
 
 $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
 if (!(Test-Path -LiteralPath $root)) { throw "$root not found; run Setup-DevTools.ps1 first." }
@@ -231,6 +234,13 @@ if ($DesktopFamilies -contains 'AntigravityApp') {
 }
 
 # Read by Test-DevTools.ps1 (which runs non-elevated and can't query provisioning itself).
+$failedPackages += $failed
 Save-DesktopState
-if ($failed.Count) { Write-Warning ('Not provisioned: ' + ($failed -join ', ')) }
+$completed = @($Apps | Where-Object { $_.WingetId -notin $failed } | ForEach-Object Family)
+if ($DesktopFamilies -contains 'AntigravityApp' -and 'Google.Antigravity' -notin $failed) { $completed += 'AntigravityApp' }
+if ($completed.Count) { Clear-DevToolsUserRemovals $completed }
+if ($failed.Count) {
+    if ($null -eq $Failures) { throw ('Not provisioned: ' + ($failed -join ', ')) }
+    foreach ($failure in $failed) { $Failures.Add($failure) }
+}
 Write-Host 'Existing accounts get the apps at their next sign-in.'

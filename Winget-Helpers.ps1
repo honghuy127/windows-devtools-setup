@@ -13,8 +13,10 @@ function Update-WingetCatalog([string]$Exe) {
     if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not refresh the WinGet source. Version checks will use the available catalog.' }
 }
 
-function Get-WingetInstalledVersion([string]$Exe, [string]$Id) {
+function Get-WingetInstalledVersion([string]$Exe, [string]$Id, [ref]$Absent) {
     $output = Get-WingetOutput $Exe @('list', '--id', $Id, '--exact', '--source', 'winget', '--scope', 'machine', '--accept-source-agreements', '--disable-interactivity')
+    # Empty output may also mean a catalog error or truncated columns.
+    if ($Absent) { $Absent.Value = $LASTEXITCODE -eq 0x8A150014 }
     if (!$output) { return }
     $pattern = '(?m)^[^\r\n]*[ \t]+' + [regex]::Escape($Id) + '[ \t]+(?<version>[^\s]+)'
     foreach ($match in [regex]::Matches($output, $pattern)) { $match.Groups['version'].Value }

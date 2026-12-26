@@ -7,6 +7,8 @@ If AgentEnv is present, run the Office/PDF/web/browser smoke test and the system
 Documents is installed. Reports failures with exit code 1.
 #>
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
+
 . (Join-Path $PSScriptRoot 'Winget-Helpers.ps1')
 $root = 'C:\DevTools'
 $bin = Join-Path $root 'bin'
@@ -38,9 +40,12 @@ function Test-CanWrite([string]$Dir) {
     catch [UnauthorizedAccessException] { $false }
 }
 
-$state = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+$state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
 $coreInstalled = !$state.PSObject.Properties['CoreInstalled'] -or [bool]$state.CoreInstalled
 $shared = [bool]$state.ShareCaches
+foreach ($family in $state.FailedFamilies) { if ($family) { $failures.Add("Incomplete installation: $family") } }
+$writerExpected = $shared -and ($state.WritersMode -ne 'Members' -or $identity.Groups -contains [Security.Principal.SecurityIdentifier]::new($state.WritersSid))
+if ($shared -and !$writerExpected) { Write-Host '[SKIP] Account is outside the selected cache writers group.' }
 $hasFamilyState = [bool]$state.PSObject.Properties['ToolFamilies']
 $managedFamilies = @($state.ToolFamilies | Where-Object { $_ })
 $testInstructions = !$state.PSObject.Properties['AgentInstructions'] -or [bool]$state.AgentInstructions
@@ -104,7 +109,7 @@ if ($coreInstalled) {
         if ($writable) { throw "Writable: $($writable -join ', ')" }
     }
 
-    if ($shared) {
+    if ($writerExpected) {
         Test-Step "Member of '$($state.WritersGroup)' in current token" {
             $sid = [Security.Principal.SecurityIdentifier]::new($state.WritersSid)
             if (-not ($identity.Groups -contains $sid)) { throw 'Not in token: add the account to the group, then sign out/in.' }
@@ -116,29 +121,32 @@ if ($coreInstalled) {
         }
     }
 
-    Test-Step 'Unprivileged symlink (Hugging Face cache needs it)' {
-        $dir = Join-Path $env:TEMP ('devtools-symlink-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $dir | Out-Null
-        try {
-            $code = "import os,sys; d=sys.argv[1]; open(os.path.join(d,'t'),'w').close(); os.symlink(os.path.join(d,'t'), os.path.join(d,'l'))"
-            $out = (& python -I -c $code $dir 2>&1 | Out-String).Trim()
-            if ($LASTEXITCODE -ne 0) { throw "symlink failed (enable Developer Mode: Setup-DevTools.ps1 -EnableDeveloperMode): $out" }
-        } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
-    }
+    if ($state.RequireSymlink) {
+        Test-Step 'Unprivileged symlink (Hugging Face cache needs it)' {
+            $dir = Join-Path $env:TEMP ('devtools-symlink-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            try {
+                $code = "import os,sys; d=sys.argv[1]; open(os.path.join(d,'t'),'w').close(); os.symlink(os.path.join(d,'t'), os.path.join(d,'l'))"
+                $out = (& python -I -c $code $dir 2>&1 | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0) { throw "symlink failed (enable Developer Mode: Setup-DevTools.ps1 -EnableDeveloperMode): $out" }
+            } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
+        }
+    } else { Write-Host '[SKIP] Developer Mode was not requested.' }
 
-    Test-Step 'uv project: init, add, run' {
-        $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
-        $tmp = Join-Path $base ('devtools-test-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $tmp | Out-Null
-        Push-Location $tmp
-        try {
-            Invoke-Checked 'uv' @('init', '--python', $state.PythonVersion, '--no-workspace')
-            Invoke-Checked 'uv' @('add', 'requests')
-            Invoke-Checked 'uv' @('run', 'python', '-c', 'import sys, requests; print(sys.executable); print(requests.__version__)')
-        } finally { Pop-Location; Remove-Item -LiteralPath $tmp -Recurse -Force }
+    if (!$shared -or $writerExpected) {
+        Test-Step 'uv project: init, add, run' {
+            $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
+            $tmp = Join-Path $base ('devtools-test-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmp | Out-Null
+            Push-Location $tmp
+            try {
+                Invoke-Checked 'uv' @('init', '--python', $state.PythonVersion, '--no-workspace')
+                Invoke-Checked 'uv' @('add', 'requests')
+                Invoke-Checked 'uv' @('run', 'python', '-c', 'import sys, requests; print(sys.executable); print(requests.__version__)')
+            } finally { Pop-Location; Remove-Item -LiteralPath $tmp -Recurse -Force }
+        }
     }
-
-    if ($shared) {
+    if ($writerExpected) {
         Test-Step 'Read uv cache files created by other accounts' {
             $me = $identity.User.Value
             $others = @(Get-ChildItem -LiteralPath $cacheVars['UV_CACHE_DIR'] -Recurse -File -Force -ErrorAction SilentlyContinue |
@@ -178,6 +186,12 @@ if ($state.AntigravityCliVersion) {
 }
 
 $agentPy = Join-Path $root 'envs\agent\Scripts\python.exe'
+if ($state.AgentEnvInstalled -and !(Test-Path -LiteralPath $agentPy)) { $failures.Add('Missing shared agent environment') }
+if ($managedFamilies -contains 'BuildTools') {
+    Test-Step 'C++ Build Tools and Windows SDK' {
+        if (!(Test-DevToolsCompiler -Compile)) { throw 'C++ compiler, MSBuild or SDK unavailable' }
+    }
+}
 if (Test-Path -LiteralPath $agentPy) {
     Test-Step 'Agent env: DEVTOOLS_AGENT_PYTHON and agent-python' {
         $v = [Environment]::GetEnvironmentVariable('DEVTOOLS_AGENT_PYTHON', 'Process')
@@ -190,7 +204,9 @@ if (Test-Path -LiteralPath $agentPy) {
     }
     Test-Step 'Agent env: office / PDF / markdown / web / Playwright smoke test' {
         $smoke = Join-Path $PSScriptRoot 'agent-env\smoke_agent_env.py'
-        $smokeArgs = @('-I', $smoke, '--browser')
+        $smokeArgs = @('-I', $smoke)
+        if ($state.RequireBrowser -or ($shared -and !$state.PSObject.Properties['RequireBrowser'])) { $smokeArgs += '--browser' }
+        else { Write-Host '[SKIP] Chromium is managed separately.' }
         if (!$hasFamilyState -or $managedFamilies -contains 'Documents') { $smokeArgs += '--system-tools' }
         $prevEnc = [Console]::OutputEncoding
         try {
@@ -206,7 +222,8 @@ if (Test-Path -LiteralPath $agentPy) {
 $desktopState = Join-Path $root '.desktop-apps.json'
 $antigravityApp = $false
 if (Test-Path -LiteralPath $desktopState) {
-    $desktopConfig = Get-Content -LiteralPath $desktopState -Raw | ConvertFrom-Json
+    $desktopConfig = Get-Content -LiteralPath $desktopState -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($id in $desktopConfig.FailedPackages) { if ($id) { $failures.Add("Provisioning incomplete: $id") } }
     $desktop = @($desktopConfig.Packages + @($desktopConfig.RequestedPackages) | Where-Object { $_ } | Sort-Object -Unique)
     $antigravityApp = [bool]$desktopConfig.AntigravityApp
     if ($desktop.Count) {

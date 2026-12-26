@@ -114,6 +114,14 @@ Run installation commands in an administrator PowerShell that permits scripts.
 
 When the window opens, selection options initialize its checkboxes. For automation, use `-NonInteractive` or an explicit `-Components` list.
 
+### Automation and verification
+
+When launched with PowerShell's `-File` option, the main installer returns `0` on completion, `1` on a terminating error and `2` for incomplete optional WinGet or desktop provisioning operations. A successful exit can still require a new sign-in. Per-user installation and runtime checks run separately.
+
+The version 2 marker records verified WinGet families, failed families and package IDs installed by this kit. A failed update remains visible to verification until a successful retry or removal. Successful setup cancels pending user removals for that family.
+
+`Test-DevTools.ps1` skips the symlink probe when Developer Mode was not requested, writable-cache checks for accounts outside a restricted group, and browser launch when Chromium is managed separately. Build Tools verification compiles and links a small program using the Windows SDK. If a current Build Tools installation lacks the C++ workload, add it through Visual Studio Installer and retry setup.
+
 ### Sharing caches on a multi-user machine
 
 The default setup shares package, browser and model caches across authenticated accounts in `C:\DevTools\cache` and `C:\DevTools\models`. This avoids downloading the same large files for each user.
@@ -164,6 +172,12 @@ Use `-RemoveSettings` to request settings cleanup for all selected families that
 The uninstaller removes machine-wide tools and stops desktop provisioning. It then attempts user-level app removal and settings cleanup in the signed-in console session. Other existing accounts finish when they sign in. Sign out and back in to refresh PATH after removal.
 
 The shared core is also selectable as `SharedCore` in the uninstall tool. Select `AgentEnv` as well if the shared Python environment is still installed, since it depends on the core. Project files, shared caches and downloaded models are retained. Project virtual environments that depend on the removed interpreter may need to be recreated. The setup kit stays available for reinstalling or removing other families later.
+
+### Package ownership
+
+For Development, Documents, AntigravityCLI and BuildTools, removal defaults to machine WinGet packages that the kit observed as absent before a successful, verified installation. Older installations lack ownership records. Their packages and packages with uncertain ownership are preserved by default. `-RemovePreExistingPackages` explicitly includes every catalog package in the selected WinGet families. This switch has no effect on desktop app removal or explicit settings cleanup.
+
+The kit journals changes to managed machine variables, VS Code update policy, Git system `core.longpaths` and `core.autocrlf`, and document-tool PATH additions in `C:\DevTools\.settings.json`. Removal restores those settings when their current values still match the kit's changes. SharedCore cache and general Python settings require settings cleanup. Earlier values from before journaling cannot be recovered. Developer Mode, long-path support, shared repository trust entries and group membership remain in place. Dedicated DevTools PATH entries are removed with their components.
 
 ### Keep or remove settings
 
@@ -233,6 +247,8 @@ uv lock --project agent-env --python 3.13
 Add `--upgrade` if you intend to update the full dependency set. To deploy a change, pull the repository on each machine and rerun the installer as administrator. This refreshes `C:\DevTools\setup` from the repository, where you should make source changes.
 
 The lower-level scripts are available for targeted administration. `Setup-DevTools.ps1` builds the shared foundation, `Install-AgentEnv.ps1` syncs the venv, `Install-AgentInstructions.ps1` updates managed instruction blocks, and `Install-DesktopApps.ps1` provisions the desktop apps. Its `-Remove` switch only stops future provisioning, so use the main uninstall tool to remove existing users' apps as well.
+
+Run `.\tests\Regression.ps1` from a standard PowerShell session with Python on PATH. CI runs these offline checks in both PowerShell versions on disposable Windows runners. They use temporary files and simulated installers.
 
 CI checks PowerShell 5.1 and 7 syntax, runs PSScriptAnalyzer, checks the Python lockfile and verifies that the Python scripts compile. Run `Test-DevTools.ps1` on an installed machine for end-to-end checks.
 

@@ -1,6 +1,8 @@
 #Requires -Version 5.1
 # Common removal helpers. User work is queued under the administrator-owned kit and runs with each user's token.
 $DevToolsRoot = 'C:\DevTools'
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
+
 $DevToolsRemovalQueue = Join-Path $DevToolsRoot '.user-uninstall.json'
 $DevToolsRemovalRunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $DevToolsRemovalRunName = 'DevToolsUninstallUserTools'
@@ -60,10 +62,9 @@ function Remove-DevToolsManagedBlock([string]$Base, [string]$Relative) {
     $begin = '<!-- BEGIN DevTools shared environment (managed by C:\DevTools\setup\Install-AgentInstructions.ps1; edit agent-instructions.md there) -->'
     $end = '<!-- END DevTools shared environment -->'
     $old = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
-    $pattern = '(?s)\r?\n?' + [regex]::Escape($begin) + '.*?' + [regex]::Escape($end) + '\r?\n?'
-    $new = [regex]::Replace($old, $pattern, "`r`n")
+    $new = Get-DevToolsPersonalText $old $begin $end
     if ($old -ceq $new) { return }
-    if (!$new.Trim()) { Remove-Item -LiteralPath $path -Force }
+    if (!$new.Length) { Remove-Item -LiteralPath $path -Force }
     else { [IO.File]::WriteAllText($path, $new, [Text.UTF8Encoding]::new($false)) }
 }
 
@@ -79,16 +80,12 @@ function Set-DevToolsUserRemovals([AllowEmptyCollection()][object[]]$Operations)
     Assert-DevToolsRoot
     if (!$Operations.Count) {
         Remove-ItemProperty -LiteralPath $DevToolsRemovalRunKey -Name $DevToolsRemovalRunName -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $DevToolsRemovalQueue -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $DevToolsRemovalQueue) { Remove-Item -LiteralPath $DevToolsRemovalQueue -Force -ErrorAction Stop }
         return
     }
     $helper = Join-Path $DevToolsRoot 'setup\Uninstall-UserTools.ps1'
     if (!(Test-Path -LiteralPath $helper -PathType Leaf)) { throw "Missing user uninstall helper: $helper" }
-    $tmp = Join-Path $DevToolsRoot ('user-uninstall-' + [guid]::NewGuid().ToString('N') + '.json')
-    try {
-        [ordered]@{ Version = 1; Operations = @($Operations) } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $tmp -Encoding UTF8
-        Move-Item -LiteralPath $tmp -Destination $DevToolsRemovalQueue -Force
-    } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    Write-DevToolsState $DevToolsRemovalQueue ([ordered]@{ Version = 1; Operations = @($Operations) })
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $command = '"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}"' -f $powershell, $helper
     if (!(Test-Path -LiteralPath $DevToolsRemovalRunKey)) { New-Item -Path $DevToolsRemovalRunKey -Force | Out-Null }

@@ -22,6 +22,8 @@ param(
     [switch]$NoDefault
 )
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
+
 $ProgressPreference = 'SilentlyContinue'
 
 $root = 'C:\DevTools'
@@ -70,23 +72,12 @@ function Test-PlaywrightCache([string]$Browsers) {
     }
     return $true
 }
-function Set-MachineVar([string]$Name, [string]$Value) {
-    [Environment]::SetEnvironmentVariable($Name, $Value, 'Machine')
-    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
-}
-# Add/remove $Dir in Machine PATH; when adding, place it right before $Before. Keeps %SystemRoot% & REG_EXPAND_SZ.
 function Update-MachinePath([string]$Dir, [string]$Before, [bool]$Present) {
     $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
     try {
         $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $list = New-Object System.Collections.Generic.List[string]
-        foreach ($p in ($raw -split ';')) { if ($p -and $p.TrimEnd('\') -ine $Dir.TrimEnd('\')) { $list.Add($p) } }
-        if ($Present) {
-            $i = 0
-            while ($i -lt $list.Count -and $list[$i].TrimEnd('\') -ine $Before.TrimEnd('\')) { $i++ }
-            $list.Insert($i, $Dir)   # $Before not found -> append
-        }
-        $key.SetValue('Path', ($list -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        $updated = Get-DevToolsPath $raw $Dir $Before $Present
+        $key.SetValue('Path', $updated, [Microsoft.Win32.RegistryValueKind]::ExpandString)
     } finally { $key.Close() }
 }
 function Assert-SafeDir([string]$Path) {
@@ -107,7 +98,7 @@ if ($owner -notin @($SidAdmins, $SidSystem)) { throw "$root is owned by $owner, 
 foreach ($f in 'pyproject.toml', 'uv.lock') {
     if (!(Test-Path -LiteralPath (Join-Path $project $f) -PathType Leaf)) { throw "Missing $project\$f" }
 }
-$state = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+$state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
 $pythonMinor = ($state.PythonVersion -split '\.')[0..1] -join '.'
 Assert-SafeDir $envsDir
 Assert-SafeDir $envDir
@@ -150,7 +141,8 @@ if (!(Test-Path -LiteralPath $agentPy -PathType Leaf)) { throw "Venv python not 
 # ---------------------------------------------------------------------------
 if (!$SkipBrowser) {
     $browsers = [Environment]::GetEnvironmentVariable('PLAYWRIGHT_BROWSERS_PATH', 'Machine')
-    if (!$browsers) {
+    if ($state.ShareCaches -and !$browsers) { throw 'Shared browser cache missing. Rerun core setup.' }
+    if (!$state.ShareCaches) {
         Write-Warning 'PLAYWRIGHT_BROWSERS_PATH is not set machine-wide (Setup without -ShareCaches); skipping browser install. Each user runs: agent-python -m playwright install chromium'
     } else {
         $env:PLAYWRIGHT_BROWSERS_PATH = $browsers
@@ -165,11 +157,11 @@ if (!$SkipBrowser) {
 # The venv only has python.exe; copies of the launcher named python3 / python3.13 still resolve to the venv.
 $scripts = Join-Path $envDir 'Scripts'
 foreach ($alias in @('python3.exe', "python$pythonMinor.exe")) { Copy-Item -LiteralPath $agentPy -Destination (Join-Path $scripts $alias) -Force }
-# PATH first; Set-MachineVar below broadcasts the change.
+# PATH first; Set-DevToolsVariable below broadcasts the change.
 Update-MachinePath $scripts $bin (!$NoDefault)
 if ($NoDefault) { Write-Host 'Agent env is NOT the default python (removed from PATH).' }
 else { Write-Host "Agent env is the default python: $scripts precedes $bin in Machine PATH." }
-Set-MachineVar 'DEVTOOLS_AGENT_PYTHON' $agentPy
+Set-DevToolsVariable 'DEVTOOLS_AGENT_PYTHON' $agentPy
 Set-Content -LiteralPath (Join-Path $bin 'agent-python.cmd') -Value "@`"$agentPy`" %*" -Encoding ASCII
 # Git Bash (Claude Code, Codex): extensionless file with a shebang.
 $shPath = '/' + ($agentPy.Substring(0, 1).ToLowerInvariant()) + ($agentPy.Substring(2) -replace '\\', '/')
@@ -179,6 +171,9 @@ $shPath = '/' + ($agentPy.Substring(0, 1).ToLowerInvariant()) + ($agentPy.Substr
 # 5. Summary
 # ---------------------------------------------------------------------------
 # Count installed distributions directly (uv pip list prints to stderr, which PS 5.1 shows as an error).
+$state | Add-Member -NotePropertyName RequireBrowser -NotePropertyValue ([bool]($state.ShareCaches -and !$SkipBrowser)) -Force
+$state | Add-Member -NotePropertyName AgentEnvInstalled -NotePropertyValue $true -Force
+Write-DevToolsState $marker $state
 $pkgCount = @(Get-ChildItem -LiteralPath (Join-Path $envDir 'Lib\site-packages') -Directory -Filter '*.dist-info').Count
 $sizeMb = (Get-ChildItem -LiteralPath $envDir -Recurse -File -Force | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Agent env ready: {0} ({1} packages, {2:N0} MB)" -f $envDir, $pkgCount, $sizeMb)

@@ -22,6 +22,7 @@ param(
     [switch]$NonInteractive,
     [ValidateSet('Development','Documents','AgentEnv','AgentInstructions','Claude','Codex','AntigravityCLI','AntigravityApp','BuildTools','SharedCore')]
     [string[]]$Components = @(),
+    [switch]$RemovePreExistingPackages,
     [switch]$RemoveSettings,
     [ValidateSet('Development','Documents','Claude','Codex','AntigravityCLI','AntigravityApp','SharedCore')]
     [string[]]$SettingsFor = @()
@@ -151,19 +152,29 @@ function Remove-MachinePaths([string[]]$Paths) {
 }
 
 function Remove-MachineVariable([string]$Name, [string]$Expected) {
+    if (@((Get-DevToolsJournal).Entries | Where-Object Name -eq $Name).Count) {
+        Restore-DevToolsVariable $Name
+        return
+    }
+    # Older installations have no journal. Only clean matching dedicated paths on migration.
+    if ($state.SchemaVersion -ge 2 -and !($state.LegacySettings -and $Expected -like "$DevToolsRoot\*")) { return }
     if ([Environment]::GetEnvironmentVariable($Name, 'Machine') -eq $Expected) { [Environment]::SetEnvironmentVariable($Name, $null, 'Machine') }
-    if ([Environment]::GetEnvironmentVariable($Name, 'Process') -eq $Expected) { [Environment]::SetEnvironmentVariable($Name, $null, 'Process') }
 }
 
 function Remove-WingetFamily([string]$Family) {
-    $winget = (Get-Command winget.exe -ErrorAction Stop).Source
     $ids = if ($Family -eq 'BuildTools') { @($DevToolsBuildToolsId) } else { @($DevToolsWinget[$Family]) }
+    $ids = @(Get-DevToolsRemovalIds $ids $state.OwnedPackages ([bool]$RemovePreExistingPackages))
+    if (!$ids.Count) { return }
+    $winget = (Get-Command winget.exe -ErrorAction Stop).Source
     $failures = @()
     foreach ($id in $ids) {
         Write-Host "Removing $id (machine scope)..."
         & $winget uninstall --id $id --exact --scope machine --source winget --silent --accept-source-agreements --disable-interactivity | Out-Host
         if ($LASTEXITCODE -eq 0x8A150014) { Write-Host "$id is already absent." }
-        elseif ($LASTEXITCODE -ne 0) { $failures += "$id (exit $LASTEXITCODE)" }
+        elseif ($LASTEXITCODE -ne 0) { $failures += "$id (exit $LASTEXITCODE)"; continue }
+        $remaining = @($state.OwnedPackages | Where-Object { $_ -and $_ -ne $id })
+        $state | Add-Member -NotePropertyName OwnedPackages -NotePropertyValue $remaining -Force
+        Write-DevToolsState $marker $state
     }
     if ($failures.Count) { throw ('Uninstall failed: ' + ($failures -join ', ')) }
 }
@@ -219,6 +230,7 @@ $marker = Join-Path $DevToolsRoot '.devtools-managed'
 $state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($selected -contains 'SharedCore' -and (Test-Path -LiteralPath (Join-Path $DevToolsRoot 'envs\agent') -PathType Container) -and $selected -notcontains 'AgentEnv') { throw 'Select AgentEnv along with SharedCore because the shared venv depends on Python.' }
 $summary = "Remove: $($selected -join ', ')`r`nRemove settings: $(if ($clean.Count) { $clean -join ', ' } else { 'none' })"
+if ($RemovePreExistingPackages) { $summary += " (including pre-existing WinGet packages)" }
 if ($showSelector -and !$WhatIfPreference) {
     $notice = "$summary`r`n`r`nClose the selected apps first. Other user accounts will finish user-level removal when they sign in. Clean MSIX removal deletes the application's container, which can include local sessions. Continue?"
     if ([Windows.Forms.MessageBox]::Show($notice, 'Confirm DevTools removal', 'YesNo', 'Warning') -ne 'Yes') { Write-Host 'Uninstallation cancelled.'; return }
@@ -229,7 +241,7 @@ if (!$PSCmdlet.ShouldProcess('DevTools installation and selected existing user p
 $kit = Get-DevToolsChildPath $DevToolsRoot 'setup'
 if (!(Test-Path -LiteralPath $kit -PathType Container)) { New-Item -ItemType Directory -Path $kit | Out-Null }
 if ($PSScriptRoot -ine $kit) {
-    foreach ($file in @('Uninstall-UserTools.ps1','DevTools-Removal.ps1','Uninstall-DevTools.ps1','DevTools-Catalog.ps1','Winget-Helpers.ps1','Install-DesktopApps.ps1')) {
+    foreach ($file in @('DevTools.State.psm1','Uninstall-UserTools.ps1','DevTools-Removal.ps1','Uninstall-DevTools.ps1','DevTools-Catalog.ps1','Winget-Helpers.ps1','Install-DesktopApps.ps1')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $kit -Force
     }
 }
@@ -248,11 +260,19 @@ if (!$state.PSObject.Properties['ToolFamilies']) {
 foreach ($family in @($selected | Where-Object { $_ -ne 'SharedCore' }) + @($selected | Where-Object { $_ -eq 'SharedCore' })) {
     try {
         if ($family -in @('Development','Documents','AntigravityCLI','BuildTools')) {
-            Remove-WingetFamily $family
-            if ($family -eq 'Documents') { Remove-MachinePaths @((Join-Path $env:ProgramFiles 'LibreOffice\program'), (Join-Path $env:ProgramFiles 'Pandoc'), (Join-Path $env:ProgramFiles 'Tesseract-OCR')) }
             if ($family -eq 'Development') {
-                $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\VSCode'
-                if ((Get-ItemProperty -LiteralPath $policy -Name UpdateMode -ErrorAction SilentlyContinue).UpdateMode -eq 'none') { Remove-ItemProperty -LiteralPath $policy -Name UpdateMode }
+                $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+                if (Test-Path -LiteralPath $git) {
+                    Update-DevToolsGit $git 'core.longpaths' -Restore
+                    Update-DevToolsGit $git 'core.autocrlf' -Restore
+                }
+                Update-DevToolsPolicy -Restore
+            }
+            Remove-WingetFamily $family
+            if ($family -eq 'Documents') {
+                foreach ($relative in 'LibreOffice\program','Pandoc','Tesseract-OCR') {
+                    Update-DevToolsDocumentPath (Join-Path $env:ProgramFiles $relative) -Restore
+                }
             }
             if ($family -eq 'AntigravityCLI') {
                 Remove-MachineVariable 'AGY_CLI_DISABLE_AUTO_UPDATE' 'true'
@@ -265,6 +285,7 @@ foreach ($family in @($selected | Where-Object { $_ -ne 'SharedCore' }) + @($sel
             & (Join-Path $PSScriptRoot 'Install-DesktopApps.ps1') -Remove -DesktopFamilies $family
         } elseif ($family -eq 'AgentEnv') {
             Remove-SharedAgentEnv
+            $state | Add-Member -NotePropertyName AgentEnvInstalled -NotePropertyValue $false -Force
         } elseif ($family -eq 'AgentInstructions') {
             Remove-DevToolsManagedBlock $env:ProgramFiles 'ClaudeCode\CLAUDE.md'
             $state | Add-Member -NotePropertyName AgentInstructions -NotePropertyValue $false -Force
@@ -282,7 +303,8 @@ foreach ($family in @($selected | Where-Object { $_ -ne 'SharedCore' }) + @($sel
             Set-DevToolsUserRemovals $pending
         }
         $state | Add-Member -NotePropertyName ToolFamilies -NotePropertyValue @($managed | Sort-Object -Unique) -Force
-        $state | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $marker -Encoding UTF8
+        $state | Add-Member -NotePropertyName FailedFamilies -NotePropertyValue @($state.FailedFamilies | Where-Object { $_ -and $_ -ne $family }) -Force
+        Write-DevToolsState $marker $state
         $removed += $family
         Write-Host "Processed $family."
     } catch {
