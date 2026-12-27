@@ -41,7 +41,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'DevTools-Catalog.ps1')
-Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
+# Reload the selector when this PowerShell session predates a kit update.
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1') -Force
 $componentLabels = $DevToolsComponentLabels
 $selected = @(Get-DevToolsSelection $componentLabels $PSBoundParameters)
 
