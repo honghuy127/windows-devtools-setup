@@ -9,7 +9,6 @@ Documents is installed. Reports failures with exit code 1.
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
 
-. (Join-Path $PSScriptRoot 'Winget-Helpers.ps1')
 $root = 'C:\DevTools'
 $bin = Join-Path $root 'bin'
 $python = Join-Path $root 'python'
@@ -25,25 +24,16 @@ function Test-Step([string]$Name, [scriptblock]$Body) {
     try { & $Body; Write-Host "[OK]   $Name" -ForegroundColor Green }
     catch { $failures.Add("$Name : $($_.Exception.Message)"); Write-Host "[FAIL] $Name : $($_.Exception.Message)" -ForegroundColor Red }
 }
-function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
-    & $Exe @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
-}
-function Get-CheckedOutput([string]$Exe, [string[]]$Arguments) {
-    $out = (& $Exe @Arguments 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE): $out" }
-    $out
-}
 function Test-CanWrite([string]$Dir) {
     $probe = Join-Path $Dir ('.devtools-probe-' + [guid]::NewGuid().ToString('N'))
     try { [IO.File]::Create($probe).Dispose(); Remove-Item -LiteralPath $probe -Force; $true }
     catch [UnauthorizedAccessException] { $false }
 }
 
-$state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+$state = Read-DevToolsState $marker Marker
 $operationFile = Join-Path $root '.operation.json'
 if (Test-Path -LiteralPath $operationFile) {
-    $report = Get-Content -LiteralPath $operationFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $report = Read-DevToolsState $operationFile Operation
     if ($report.Status -in 'Running','RecoveryRequired') {
         $failures.Add("$($report.Kind) unfinished at $($report.Step). Review $operationFile before retrying.")
     }
@@ -56,13 +46,7 @@ if ($shared -and !$writerExpected) { Write-Host '[SKIP] Account is outside the s
 $hasFamilyState = [bool]$state.PSObject.Properties['ToolFamilies']
 $managedFamilies = @($state.ToolFamilies | Where-Object { $_ })
 $testInstructions = !$state.PSObject.Properties['AgentInstructions'] -or [bool]$state.AgentInstructions
-$cacheVars = [ordered]@{
-    'UV_CACHE_DIR'             = Join-Path $cache 'uv'
-    'HF_HUB_CACHE'             = Join-Path $cache 'huggingface'
-    'HF_XET_CACHE'             = Join-Path $cache 'huggingface-xet'
-    'TORCH_HOME'               = Join-Path $cache 'torch'
-    'PLAYWRIGHT_BROWSERS_PATH' = Join-Path $cache 'playwright'
-}
+$cacheVars = Get-DevToolsCacheMap $root
 
 Test-Step 'Machine environment variables (and loaded in this session)' {
     $expected = [ordered]@{}
@@ -101,13 +85,13 @@ if ($coreInstalled) {
     }
 
     Test-Step "Managed versions (uv $($state.UvVersion), Python $($state.PythonVersion))" {
-        $uvOut = Get-CheckedOutput 'uv' @('--version')
+        $uvOut = Get-DevToolsOutput 'uv' @('--version')
         if ($uvOut -notmatch ('^uv ' + [regex]::Escape($state.UvVersion) + '(\s|$)')) { throw "uv reports '$uvOut'" }
         foreach ($alias in @('python.exe', 'python3.exe')) {
-            $pyOut = Get-CheckedOutput (Join-Path $bin $alias) @('--version')
+            $pyOut = Get-DevToolsOutput (Join-Path $bin $alias) @('--version')
             if ($pyOut -ne "Python $($state.PythonVersion)") { throw "$alias reports '$pyOut'" }
         }
-        $found = Get-CheckedOutput 'uv' @('python', 'find', $state.PythonVersion)
+        $found = Get-DevToolsOutput 'uv' @('python', 'find', $state.PythonVersion)
         if ($found -notlike "$python*") { throw "uv python find -> '$found' (expected under $python)" }
     }
 
@@ -147,9 +131,9 @@ if ($coreInstalled) {
             New-Item -ItemType Directory -Path $tmp | Out-Null
             Push-Location $tmp
             try {
-                Invoke-Checked 'uv' @('init', '--python', $state.PythonVersion, '--no-workspace')
-                Invoke-Checked 'uv' @('add', 'requests')
-                Invoke-Checked 'uv' @('run', 'python', '-c', 'import sys, requests; print(sys.executable); print(requests.__version__)')
+                Invoke-DevToolsCommand 'uv' @('init', '--python', $state.PythonVersion, '--no-workspace')
+                Invoke-DevToolsCommand 'uv' @('add', 'requests')
+                Invoke-DevToolsCommand 'uv' @('run', 'python', '-c', 'import sys, requests; print(sys.executable); print(requests.__version__)')
             } finally { Pop-Location; Remove-Item -LiteralPath $tmp -Recurse -Force }
         }
     }
@@ -186,7 +170,7 @@ if ($state.AntigravityCliVersion) {
     Test-Step "Antigravity CLI $($state.AntigravityCliVersion) or newer (machine-wide agy)" {
         $agy = Get-Command agy.exe -CommandType Application | Select-Object -First 1
         if ($agy.Source -notlike "$env:ProgramFiles\*") { throw "agy resolves to '$($agy.Source)' (per-user install?)" }
-        $v = Get-CheckedOutput $agy.Source @('--version')
+        $v = Get-DevToolsOutput $agy.Source @('--version')
         $match = [regex]::Match($v, '(?<![\d.])v?(\d+(?:\.\d+){1,3})(?![\d.])')
         if (!$match.Success -or !(Test-VersionAtLeast $match.Groups[1].Value $state.AntigravityCliVersion)) { throw "agy reports '$v'" }
     }
@@ -229,7 +213,7 @@ if (Test-Path -LiteralPath $agentPy) {
 $desktopState = Join-Path $root '.desktop-apps.json'
 $antigravityApp = $false
 if (Test-Path -LiteralPath $desktopState) {
-    $desktopConfig = Get-Content -LiteralPath $desktopState -Raw -Encoding UTF8 | ConvertFrom-Json
+    $desktopConfig = Read-DevToolsState $desktopState Desktop
     foreach ($id in $desktopConfig.FailedPackages) { if ($id) { $failures.Add("Provisioning incomplete: $id") } }
     $desktop = @($desktopConfig.Packages + @($desktopConfig.RequestedPackages) | Where-Object { $_ } | Sort-Object -Unique)
     $antigravityApp = [bool]$desktopConfig.AntigravityApp

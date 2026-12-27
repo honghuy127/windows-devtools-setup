@@ -1,6 +1,12 @@
 #Requires -Version 5.1
-. (Join-Path $PSScriptRoot 'DevTools.Lifecycle.ps1')
-. (Join-Path $PSScriptRoot 'DevTools.Settings.ps1')
+$ErrorActionPreference = 'Stop'
+$script:manifest = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'DevTools.Files.psd1')
+foreach ($source in $script:manifest.Sources) { . (Join-Path $PSScriptRoot $source) }
+
+function Get-DevToolsModuleFiles {
+    @('DevTools.State.psm1','DevTools.Files.psd1') + $script:manifest.Sources
+}
+
 $script:journalFile = 'C:\DevTools\.settings.json'
 function Write-DevToolsState($Path, $Data) {
     $tmp = "$Path.$([guid]::NewGuid()).tmp"
@@ -49,8 +55,7 @@ function Get-DevToolsRemovalIds($Ids, $Owned, [bool]$IncludeExisting) {
 function Get-DevToolsJournal {
     $file = $script:journalFile
     if (Test-Path -LiteralPath $file) {
-        $journal = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($journal.Version -ne 1) { throw 'Unsupported DevTools settings journal.' }
+        $journal = Read-DevToolsState $file Settings
         return $journal
     }
     return [pscustomobject]@{ Version = 1; Entries = @() }
@@ -96,48 +101,6 @@ function Restore-DevToolsSetting($Name, [scriptblock]$Read, [scriptblock]$Write)
     else { Write-Warning "Keeping changed setting $Name." }
     $journal.Entries = @($journal.Entries | Where-Object Name -ne $Name)
     Write-DevToolsState $script:journalFile $journal
-}
-
-function Set-DevToolsEnvironmentValue([string]$Name, $Value, [EnvironmentVariableTarget]$Target) {
-    # PowerShell binds $null to an empty .NET string. Newer runtimes retain empty variables.
-    if ($null -eq $Value) {
-        [Environment]::SetEnvironmentVariable($Name, [NullString]::Value, $Target)
-    } else {
-        [Environment]::SetEnvironmentVariable($Name, $Value, $Target)
-    }
-}
-
-function Set-DevToolsVariable([string]$Name, [string]$Value) {
-    $family = switch ($Name) {
-        'AGY_CLI_DISABLE_AUTO_UPDATE' { 'AntigravityCLI' }
-        'DEVTOOLS_AGENT_PYTHON' { 'AgentEnv' }
-        default { 'SharedCore' }
-    }
-    Set-DevToolsSetting $family $Name $Value {
-        [Environment]::GetEnvironmentVariable($Name, 'Machine')
-    } { param($v) Set-DevToolsEnvironmentValue $Name $v Machine }
-    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
-}
-
-function Restore-DevToolsVariable([string]$Name) {
-    Restore-DevToolsSetting $Name { [Environment]::GetEnvironmentVariable($Name, 'Machine') } {
-        param($v)
-        Set-DevToolsEnvironmentValue $Name $v Machine
-        Set-DevToolsEnvironmentValue $Name $v Process
-    }
-}
-
-function Get-DevToolsPath([string]$Raw, [string]$Dir, [string]$Before, [bool]$Present) {
-    $parts = [Collections.Generic.List[string]]::new()
-    foreach ($p in $Raw.Split(';')) {
-        if ($p -and $p.TrimEnd('\') -ine $Dir.TrimEnd('\')) { $parts.Add($p) }
-    }
-    if ($Present) {
-        $i = 0
-        while ($i -lt $parts.Count -and $parts[$i].TrimEnd('\') -ine $Before.TrimEnd('\')) { $i++ }
-        $parts.Insert($i, $Dir)
-    }
-    return $parts -join ';'
 }
 
 function Update-DevToolsPolicy([switch]$Restore) {
@@ -208,4 +171,4 @@ function Get-DevToolsCompletedFamilies($Requested, $Failed) {
     $Requested | Where-Object { $_ -and $_ -notin $Failed } | Sort-Object -Unique
 }
 
-Export-ModuleMember -Function *-DevTools*
+Export-ModuleMember -Function $script:manifest.Functions -Variable DevToolsRoot

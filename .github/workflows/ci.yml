@@ -48,21 +48,14 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-      - name: Offline lifecycle regression (PowerShell 7)
+      - name: Offline checks (PowerShell 7)
         shell: pwsh
-        run: .\tests\Regression.ps1
+        run: .\tests\Run-Offline.ps1 -ReportDirectory "$env:RUNNER_TEMP\devtools-checks"
 
-      - name: Offline lifecycle regression (Windows PowerShell 5.1)
+      - name: Offline checks (Windows PowerShell 5.1)
+        if: always()
         shell: powershell
-        run: .\tests\Regression.ps1
-
-      - name: Concurrent and interrupted operations (PowerShell 7)
-        shell: pwsh
-        run: .\tests\ProcessLifecycle.ps1
-
-      - name: Concurrent and interrupted operations (Windows PowerShell 5.1)
-        shell: powershell
-        run: .\tests\ProcessLifecycle.ps1
+        run: .\tests\Run-Offline.ps1 -ReportDirectory "$env:RUNNER_TEMP\devtools-checks"
 
       - name: PSScriptAnalyzer (errors fail the build, warnings are reported)
         shell: pwsh
@@ -70,11 +63,27 @@ jobs:
           Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
           $r = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error, Warning `
             -ExcludeRule PSAvoidUsingWriteHost, PSUseShouldProcessForStateChangingFunctions, PSUseSingularNouns
+          $folder = Join-Path $env:RUNNER_TEMP 'devtools-checks'
+          New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          $counts = @($r | Group-Object RuleName, Severity | Select-Object Name, Count)
+          ConvertTo-Json -InputObject $counts | Set-Content -LiteralPath "$folder\analyzer.json" -Encoding UTF8
+          $warnings = @($r | Where-Object Severity -eq 'Warning').Count
+          "PSScriptAnalyzer warnings $warnings (baseline 12 at ea7f3c7)" >> $env:GITHUB_STEP_SUMMARY
+          if ($warnings -gt 12) { Write-Host "::warning::Analyzer warnings increased above the baseline of 12." }
           foreach ($i in $r) {
             $level = if ($i.Severity -eq 'Error') { 'error' } else { 'warning' }
             "::$level file=$($i.ScriptName),line=$($i.Line)::[$($i.RuleName)] $($i.Message)"
           }
           if ($r | Where-Object Severity -eq 'Error') { exit 1 }
+
+      - name: Retain test and analyzer reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offline-checks
+          path: ${{ runner.temp }}/devtools-checks/
+          retention-days: 7
+          if-no-files-found: warn
 
   agent-env:
     name: Agent env lockfile and smoke script

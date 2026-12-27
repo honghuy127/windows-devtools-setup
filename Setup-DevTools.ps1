@@ -35,7 +35,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest on PS 5.1 is very slow when showing progress
-. (Join-Path $PSScriptRoot 'Winget-Helpers.ps1')
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
 . (Join-Path $PSScriptRoot 'DevTools-Catalog.ps1')
 
 # ============================================================================
@@ -80,11 +80,8 @@ $SidAuthUsers = 'S-1-5-11'
 $BootstrapFiles = @('Setup-DevTools.ps1', 'Test-DevTools.ps1')
 $BootstrapDir = 'setup'
 # Kit contents (copied into $root\setup when the kit is run from somewhere else).
-$KitItems = @('DevTools.Lifecycle.ps1','DevTools.Settings.ps1','Get-DevToolsInventory.ps1','Update-DevToolsInventory.ps1','DevTools.State.psm1', 'Install-DevTools.ps1', 'Setup-DevTools.ps1', 'Install-AgentEnv.ps1', 'Install-AgentInstructions.ps1',
-    'Install-DesktopApps.ps1', 'Install-AntigravityApp.ps1', 'Winget-Helpers.ps1', 'DevTools-Catalog.ps1', 'DevTools-Removal.ps1', 'Uninstall-DevTools.ps1', 'Uninstall-UserTools.ps1', 'Test-DevTools.ps1', 'Test-CodexComputerUse.ps1', 'codex-runtime-check.py', 'agent-instructions.md', 'README.md', 'SECURITY.md', 'LICENSE', 'agent-env')
-# winget exit codes treated as success: 0, already installed (0x8A150061), no applicable upgrade (0x8A15002B).
-$WingetOkCodes = @(0, -1978335135, -1978335189)
-. (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
+$KitItems = @(Get-DevToolsModuleFiles) + @('Get-DevToolsInventory.ps1','Update-DevToolsInventory.ps1','Install-DevTools.ps1', 'Setup-DevTools.ps1', 'Install-AgentEnv.ps1', 'Install-AgentInstructions.ps1',
+    'Install-DesktopApps.ps1', 'Install-AntigravityApp.ps1', 'DevTools-Catalog.ps1', 'Uninstall-DevTools.ps1', 'Uninstall-UserTools.ps1', 'Test-DevTools.ps1', 'Test-CodexComputerUse.ps1', 'codex-runtime-check.py', 'agent-instructions.md', 'README.md', 'SECURITY.md', 'LICENSE', 'docs', 'agent-env')
 $inventory = @{}
 $resolvedWingetVersions = @{}
 if ($SkipExtras) { $ToolFamilies = @() }
@@ -115,17 +112,6 @@ function New-DevDir([string]$Path, [string]$WriterSid = '') {
         if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe directory: $Path" }
     } else { New-Item -ItemType Directory -Path $Path | Out-Null }
     Set-DevAcl $Path $WriterSid
-}
-function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
-    & $Exe @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
-}
-function Get-CheckedOutput([string]$Exe, [string[]]$Arguments) {
-    # PS 5.1 turns redirected stderr lines into errors, which 'Stop' would make fatal; rely on the exit code.
-    $ErrorActionPreference = 'Continue'
-    $out = (& $Exe @Arguments 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE): $out" }
-    $out
 }
 # Append $Dir to the END of Machine PATH, keeping %SystemRoot%-style entries and REG_EXPAND_SZ.
 function Add-MachinePath([string]$Dir) {
@@ -164,52 +150,6 @@ function Initialize-WritersGroup {
     }
     $group.SID.Value
 }
-function Install-WingetPackage([string]$Exe, [string]$Id, [string[]]$Extra = @()) {
-    $absent = $false
-    $installed = @(Get-WingetInstalledVersion $Exe $Id ([ref]$absent))
-    if ($installed.Count -and !$inventory.ContainsKey($Id) -and $null -ne $preExisting) { $preExisting[$Id] = $true }
-    if ($absent -and $null -ne $preExisting) {
-        $preExisting.Remove($Id)
-        $inventory.Remove($Id)
-        if ($previousState.AdoptedPackages) {
-            $previousState.AdoptedPackages = @($previousState.AdoptedPackages | Where-Object { $_ -ne $Id })
-        }
-    }
-    $target = Get-WingetCatalogVersion $Exe $Id
-    if (!$target) { Write-Warning "Cannot resolve $Id version."; return $false }
-    $build = $Id -eq $DevToolsBuildToolsId
-    foreach ($current in $installed) {
-        if (Test-VersionAtLeast $current $target) {
-            if ($build -and !(Test-DevToolsCompiler)) {
-                Write-Warning 'Add the C++ workload to the existing Build Tools instance in Visual Studio Installer.'
-                return $false
-            }
-            $resolvedWingetVersions[$Id] = $current
-            Write-Host "$Id $current is current."
-            return $true
-        }
-    }
-    $wgArgs = @('install', '--id', $Id, '--exact', '--source', 'winget', '--scope', 'machine',
-        '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-    if ($target) { $wgArgs += @('--version', $target) }
-    # Out-Host: keep winget output out of the function's return value (true/false).
-    $wgArgs += $Extra
-    & $Exe @wgArgs | Out-Host
-    $installedExit = $LASTEXITCODE
-    if ($installedExit -eq 3010 -and $RunContext.Operation) { $RunContext.Operation.Restart = $true }
-    if ($installedExit -ne 3010 -and $WingetOkCodes -notcontains $installedExit) { Write-Warning "Check installation of $Id (exit $LASTEXITCODE)"; return $false }
-    $after = @(Get-WingetInstalledVersion $Exe $Id | Where-Object { Test-VersionAtLeast $_ $target })
-    if ($absent -and $after.Count -and $installedExit -in 0,3010) {
-        $inventory[$Id] = $true
-    }
-    if (!$after.Count -or ($build -and !(Test-DevToolsCompiler))) {
-        Write-Warning "Could not verify $Id after installation."
-        return $false
-    }
-    $resolvedWingetVersions[$Id] = $after[0]
-    $true
-}
-
 # ---------------------------------------------------------------------------
 # 0. Validate version config before changing anything
 # ---------------------------------------------------------------------------
@@ -239,7 +179,7 @@ if (Test-Path -LiteralPath $root) {
     if (Test-Path -LiteralPath $marker -PathType Leaf) {
         $owner = (Get-Acl -LiteralPath $root).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
         if ($owner -notin @($SidAdmins, $SidSystem)) { throw "$root has a marker but is owned by $owner, not Administrators. Possible tampering; inspect manually." }
-        $previousState = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+        $previousState = Read-DevToolsState $marker Marker
         if ([bool]$previousState.ShareCaches -ne [bool]$ShareCaches) { throw "Existing setup has ShareCaches=$($previousState.ShareCaches). Do not switch cache mode in place; review/migrate caches manually." }
     } else {
         $isReparse = { param($i) [bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint) }
@@ -272,8 +212,8 @@ foreach ($f in $adoptFiles) {
     # Make Administrators the owner, drop explicit ACEs, inherit only the new ACL of $root.
     # 'setup' folder: apply to the whole tree (/T).
     $tree = @(); if ($f.PSIsContainer) { $tree = @('/T') }
-    Invoke-Checked "$env:SystemRoot\System32\icacls.exe" (@($f.FullName, '/setowner', "*$SidAdmins") + $tree + '/Q')
-    Invoke-Checked "$env:SystemRoot\System32\icacls.exe" (@($f.FullName, '/reset') + $tree + '/Q')
+    Invoke-DevToolsCommand "$env:SystemRoot\System32\icacls.exe" (@($f.FullName, '/setowner', "*$SidAdmins") + $tree + '/Q')
+    Invoke-DevToolsCommand "$env:SystemRoot\System32\icacls.exe" (@($f.FullName, '/reset') + $tree + '/Q')
 }
 function Save-Marker([hashtable]$Extra = @{}) {
     $data = [ordered]@{ ShareCaches = [bool]$ShareCaches; WritersMode = $(if ($ShareCaches) { $Writers } else { '' }); WritersGroup = $(if ($ShareCaches) { $WritersGroup } else { '' }); WritersSid = $writerSid }
@@ -333,14 +273,8 @@ if ($PSScriptRoot -ine $kitDir -and $PSScriptRoot -ine $root) {
 New-DevDir $bin
 New-DevDir $python
 New-DevDir $cache
-$cacheDirs = [ordered]@{
-    'uv'              = 'UV_CACHE_DIR'
-    'huggingface'     = 'HF_HUB_CACHE'
-    'huggingface-xet' = 'HF_XET_CACHE'
-    'torch'           = 'TORCH_HOME'
-    'playwright'      = 'PLAYWRIGHT_BROWSERS_PATH'
-}
-foreach ($name in $cacheDirs.Keys) { New-DevDir (Join-Path $cache $name) $writerSid }
+$cacheDirs = Get-DevToolsCacheMap $root
+foreach ($directory in $cacheDirs.Values) { New-DevDir $directory $writerSid }
 # Shared model folder, no variable assigned (e.g. point OLLAMA_MODELS here if you use Ollama).
 New-DevDir (Join-Path $root 'models') $writerSid
 
@@ -353,7 +287,7 @@ if (Test-Path -LiteralPath $uvStamp) { $installedUv = (Get-Content -LiteralPath 
 $uvOut = ''
 $uvPattern = '^uv (?<version>\d+\.\d+\.\d+)(\s|$)'
 if ((Test-Path -LiteralPath $uv -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $bin 'uvx.exe') -PathType Leaf)) {
-    try { $uvOut = Get-CheckedOutput $uv @('--version') } catch { Write-Warning 'Existing uv could not be verified.' }
+    try { $uvOut = Get-DevToolsOutput $uv @('--version') } catch { Write-Warning 'Existing uv could not be verified.' }
 }
 $uvCurrent = if ($uvOut -match $uvPattern) { $Matches.version }
 $release = $null
@@ -394,7 +328,7 @@ if ($uvLatest -and !(Test-VersionAtLeast $uvCurrent $uvLatest)) {
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $bin $exe) -Force
         }
     } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
-    $uvOut = Get-CheckedOutput $uv @('--version')
+    $uvOut = Get-DevToolsOutput $uv @('--version')
 } else {
     Write-Host "uv $uvCurrent is already installed. Skipping download."
 }
@@ -441,7 +375,7 @@ try {
         $exe = Join-Path $bin $alias
         if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $pythonReady = $false; break }
         try {
-            $details = (Get-CheckedOutput $exe @('-I', '-c', "import sys; print('.'.join(map(str,sys.version_info[:3]))); print(sys.base_prefix)")) -split '\r?\n'
+            $details = (Get-DevToolsPythonDetails $exe) -split '\r?\n'
             if ($details.Count -ne 2 -or $details[0] -notlike "$($Pinned.Python).*" -or
                 !(Test-VersionAtLeast $details[0] $pythonResolved) -or $details[1] -notlike "$python\*" -or
                 ($existingPythonVersion -and $details[0] -ne $existingPythonVersion)) { $pythonReady = $false; break }
@@ -452,14 +386,14 @@ try {
         $pythonResolved = $existingPythonVersion
         Write-Host "Python $pythonResolved is already installed. Skipping installer."
     }
-    else { Invoke-Checked $uv @('--no-config', 'python', 'install', $pythonResolved, '--default') }
+    else { Invoke-DevToolsCommand $uv @('--no-config', 'python', 'install', $pythonResolved, '--default') }
 } finally {
     $env:UV_PYTHON_DOWNLOADS = 'never'
     Remove-Item Env:UV_PYTHON_CACHE_DIR -ErrorAction SilentlyContinue
     # Delete the downloaded Python archive, not needed anymore.
     Get-ChildItem -LiteralPath $adminCache -Force | Remove-Item -Recurse -Force
 }
-$pyOut = Get-CheckedOutput (Join-Path $bin 'python.exe') @('--version')
+$pyOut = Get-DevToolsOutput (Join-Path $bin 'python.exe') @('--version')
 if ($pyOut -ne "Python $pythonResolved") { throw "bin\python.exe reports '$pyOut', expected Python $pythonResolved. Check 'uv python list' / reinstall with --default." }
 Write-Host $pyOut
 
@@ -467,7 +401,7 @@ Write-Host $pyOut
 # 5. Shared caches
 # ---------------------------------------------------------------------------
 if ($ShareCaches) {
-    foreach ($name in $cacheDirs.Keys) { Set-DevToolsVariable $cacheDirs[$name] (Join-Path $cache $name) }
+    foreach ($name in $cacheDirs.Keys) { Set-DevToolsVariable $name $cacheDirs[$name] }
     $who = if ($Writers -eq 'AllUsers') { 'every account on this machine (incl. agent sandbox accounts)' } else { 'its members' }
     Write-Warning "Shared caches are writable by '$WritersGroup' = $who. Code running as any of them can alter packages used by the others. Never run project code elevated."
 } else {
@@ -487,7 +421,7 @@ if ($ShareCaches -and !$devMode) { Write-Warning 'Developer Mode is off: Hugging
 # 7. Extra tools via winget (machine scope)
 # ---------------------------------------------------------------------------
 Save-Marker @{ CoreInstalled = $true; UvVersion = $uvVersion; PythonVersion = $pythonResolved }
-$previousState = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+$previousState = Read-DevToolsState $marker Marker
 Clear-DevToolsUserRemovals @('SharedCore')
 $failed = @()
 $requested = @($ToolFamilies)
@@ -497,11 +431,15 @@ if ($ToolFamilies.Count -or $InstallBuildTools) {
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
     if (!$winget) { Write-Warning 'winget not found; install/update App Installer and rerun for extras.'; $failed += 'winget'; $failedFamilies += $requested }
     else {
+        $context = @{
+            Owned = $inventory; Existing = $preExisting; Marker = $previousState
+            Versions = $resolvedWingetVersions; Run = $RunContext; BuildId = $DevToolsBuildToolsId
+        }
         Update-WingetCatalog $winget.Source
         foreach ($family in $ToolFamilies) {
             foreach ($id in $DevToolsWinget[$family]) {
                 Save-DevToolsOperation $root $RunContext.Operation $id
-                if (!(Install-WingetPackage $winget.Source $id)) { $failed += $id; $failedFamilies += $family }
+                if (!(Install-DevToolsPackage $context $winget.Source $id)) { $failed += $id; $failedFamilies += $family }
                 Save-Marker
             }
         }
@@ -512,7 +450,7 @@ if ($ToolFamilies.Count -or $InstallBuildTools) {
         }
         if ($InstallBuildTools) {
             Save-DevToolsOperation $root $RunContext.Operation BuildTools
-            $ok = Install-WingetPackage $winget.Source $DevToolsBuildToolsId @('--override', '--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
+            $ok = Install-DevToolsPackage $context $winget.Source $DevToolsBuildToolsId @('--override', '--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
             Save-Marker
             if (!$ok) { $failed += 'Visual Studio Build Tools'; $failedFamilies += 'BuildTools' }
         }

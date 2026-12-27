@@ -38,47 +38,6 @@ $marker = Join-Path $root '.devtools-managed'
 $SidAdmins = 'S-1-5-32-544'
 $SidSystem = 'S-1-5-18'
 
-function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
-    & $Exe @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
-}
-function Test-AgentEnvCurrent([string[]]$SyncArgs) {
-    if (!(Test-Path -LiteralPath $agentPy -PathType Leaf)) { return $false }
-    # --check compares the real environment against uv.lock without modifying it.
-    $ErrorActionPreference = 'Continue'
-    $checkArgs = $SyncArgs + '--check'
-    $null = & $uv @checkArgs 2>&1
-    return ($LASTEXITCODE -eq 0)
-}
-function Test-PlaywrightCache([string]$Browsers) {
-    # A Playwright installation must be registered in the cache so its browser revisions are retained.
-    $driver = Join-Path $envDir 'Lib\site-packages\playwright\driver\package'
-    $links = Join-Path $Browsers '.links'
-    $registered = @(Get-ChildItem -LiteralPath $links -File -ErrorAction SilentlyContinue | Where-Object {
-            $path = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-            $path -and $path.Trim() -ieq $driver
-        })
-    if (!$registered.Count) { return $false }
-
-    # Ask this exact Playwright release which Chromium, headless shell and support binaries it needs.
-    $ErrorActionPreference = 'Continue'
-    $plan = (& $agentPy -I -m playwright install --dry-run chromium 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0) { return $false }
-    $locations = [regex]::Matches($plan, '(?m)^[ \t]*Install location:[ \t]*(?<path>[^\r\n]+)')
-    if (!$locations.Count) { return $false }
-    foreach ($location in $locations) {
-        $dir = $location.Groups['path'].Value.Trim()
-        if ($dir -eq '<system>' -or !(Test-Path -LiteralPath (Join-Path $dir 'INSTALLATION_COMPLETE') -PathType Leaf)) { return $false }
-    }
-    return $true
-}
-function Assert-SafeDir([string]$Path) {
-    if (Test-Path -LiteralPath $Path) {
-        $item = Get-Item -LiteralPath $Path -Force
-        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe directory: $Path" }
-    }
-}
-
 # ---------------------------------------------------------------------------
 # 1. Checks: run from C:\DevTools\setup, base environment already built by Setup-DevTools.ps1
 # ---------------------------------------------------------------------------
@@ -92,11 +51,11 @@ if ($owner -notin @($SidAdmins, $SidSystem)) { throw "$root is owned by $owner, 
 foreach ($f in 'pyproject.toml', 'uv.lock') {
     if (!(Test-Path -LiteralPath (Join-Path $project $f) -PathType Leaf)) { throw "Missing $project\$f" }
 }
-$state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+$state = Read-DevToolsState $marker Marker
 $pythonMinor = ($state.PythonVersion -split '\.')[0..1] -join '.'
-Assert-SafeDir $envsDir
-Assert-SafeDir $envDir
-Assert-SafeDir $adminCache
+Assert-DevToolsDirectory $envsDir
+Assert-DevToolsDirectory $envDir
+Assert-DevToolsDirectory $adminCache
 
 # ---------------------------------------------------------------------------
 # 2. Create/update the venv from uv.lock. Admin-only cache, copy files (no hardlinks into the
@@ -113,15 +72,15 @@ $env:UV_COMPILE_BYTECODE = '0'
 $env:UV_PYTHON_DOWNLOADS = 'never'
 Push-Location -LiteralPath $project
 try {
-    if ($Upgrade) { Invoke-Checked $uv @('--no-config', 'lock', '--upgrade', '--python', $pythonMinor) }
-    elseif ($Relock) { Invoke-Checked $uv @('--no-config', 'lock', '--python', $pythonMinor) }
+    if ($Upgrade) { Invoke-DevToolsCommand $uv @('--no-config', 'lock', '--upgrade', '--python', $pythonMinor) }
+    elseif ($Relock) { Invoke-DevToolsCommand $uv @('--no-config', 'lock', '--python', $pythonMinor) }
     # --frozen: install exactly uv.lock (hashes verified); exact sync by default: removes packages not in the lock.
     $syncArgs = @('--no-config', 'sync', '--frozen', '--no-install-project', '--python', $state.PythonVersion)
-    $agentEnvCurrent = Test-AgentEnvCurrent $syncArgs
+    $agentEnvCurrent = Test-DevToolsAgentCurrent $uv $agentPy $syncArgs
     if ($agentEnvCurrent) { Write-Host 'Agent Python environment already matches uv.lock. Skipping package installation.' }
     else {
         $env:UV_COMPILE_BYTECODE = '1'
-        Invoke-Checked $uv $syncArgs
+        Invoke-DevToolsCommand $uv $syncArgs
     }
 } finally {
     Pop-Location
@@ -140,8 +99,8 @@ if (!$SkipBrowser) {
         Write-Warning 'PLAYWRIGHT_BROWSERS_PATH is not set machine-wide (Setup without -ShareCaches); skipping browser install. Each user runs: agent-python -m playwright install chromium'
     } else {
         $env:PLAYWRIGHT_BROWSERS_PATH = $browsers
-        if ($agentEnvCurrent -and (Test-PlaywrightCache $browsers)) { Write-Host 'Playwright Chromium and support binaries are already installed. Skipping browser installer.' }
-        else { Invoke-Checked $agentPy @('-I', '-m', 'playwright', 'install', 'chromium') }
+        if ($agentEnvCurrent -and (Test-DevToolsBrowserCache $envDir $agentPy $browsers)) { Write-Host 'Playwright Chromium and support binaries are already installed. Skipping browser installer.' }
+        else { Invoke-DevToolsCommand $agentPy @('-I', '-m', 'playwright', 'install', 'chromium') }
     }
 }
 

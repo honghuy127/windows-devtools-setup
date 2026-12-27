@@ -8,7 +8,7 @@ closing an app if a removal needs to be retried. Logs and any retained app-data 
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run the user uninstall helper without elevation.' }
@@ -28,13 +28,7 @@ function Write-UninstallLog([string]$Message) {
 
 function Save-AppData([string]$Source, [string]$Family, [string]$OperationId, [string]$Name) {
     if (!(Test-Path -LiteralPath $Source -PathType Container)) { return }
-    $destination = Get-DevToolsChildPath $local "DevTools\UninstallBackups\$Family\$OperationId\$Name"
-    New-Item -ItemType Directory -Path $destination -Force | Out-Null
-    # Preserve the package's file-based settings/data before Windows removes its container.
-    # Never follow directory junctions or symbolic links out of the application data directory.
-    $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
-    & $robocopy $Source $destination /E /COPY:DAT /DCOPY:DAT /XJ /SL /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
-    if ($LASTEXITCODE -ge 8) { throw "Could not back up $Family data (robocopy exit $LASTEXITCODE). Close the app and retry before uninstalling." }
+    $destination = Save-DevToolsAppData $local $Source $Family $OperationId $Name
     Write-UninstallLog "Retained $Family data in $destination"
 }
 
@@ -113,7 +107,7 @@ try {
     foreach ($operation in $pending) {
         $family = [string]$operation.Family
         $id = [string]$operation.Id
-        if ($family -notin @('Development','Documents','Claude','Codex','AntigravityCLI','AntigravityApp','AgentInstructions','SharedCore') -or $id -notmatch '^[0-9a-fA-F]{32}$' -or $operation.RemoveSettings -isnot [bool]) { throw 'Invalid pending user removal.' }
+        if ($family -notin @('Development','Documents','Claude','Codex','ClaudeCLI','CodexCLI','AntigravityCLI','AntigravityApp','AgentInstructions','SharedCore') -or $id -notmatch '^[0-9a-fA-F]{32}$' -or $operation.RemoveSettings -isnot [bool]) { throw 'Invalid pending user removal.' }
         $done = Get-ItemProperty -LiteralPath $stateKey -Name $family -ErrorAction SilentlyContinue
         if ($done.$family -eq $id) { continue }
         # The admin may have reinstalled this family and cancelled the operation while we were waiting.
@@ -121,6 +115,10 @@ try {
         try {
             Write-UninstallLog "Removing $family for $($identity.Name)."
             switch ($family) {
+                { $_ -in @('ClaudeCLI','CodexCLI') } {
+                    if ($operation.RemoveSettings -or $operation.Sids.Count -ne 1) { throw 'Invalid CLI removal scope.' }
+                    Remove-DevToolsUserCli $family | ForEach-Object { Write-UninstallLog $_ }
+                }
                 'Claude' { Remove-UserMsix $family 'Claude' ([bool]$operation.RemoveSettings) $id }
                 'Codex' { Remove-UserMsix $family 'OpenAI.Codex' ([bool]$operation.RemoveSettings) $id }
                 'AntigravityApp' { Remove-UserAntigravity ([bool]$operation.RemoveSettings) $id }

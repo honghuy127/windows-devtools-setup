@@ -19,8 +19,7 @@ function Start-DevToolsOperation($Root, $Kind, $Components, $Options) {
     $plan = @($Components | Sort-Object -Unique)
     $signature = ConvertTo-Json -InputObject @($Kind, $plan, $Options) -Depth 6 -Compress
     if (Test-Path -LiteralPath $path) {
-        $old = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($old.Version -ne 1 -or $old.Id -notmatch '^[0-9a-f]{32}$') { throw 'Invalid operation journal. Review .operation.json.' }
+        $old = Read-DevToolsState $path Operation
         if ($old.Status -in 'Running','RecoveryRequired') {
             if ($old.Signature -cne $signature) {
                 Write-Warning "Interrupted $($old.Kind) of $($old.Components -join ', '). Retry the same selection or review .operation.json before archiving it."

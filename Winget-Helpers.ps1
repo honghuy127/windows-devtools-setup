@@ -18,15 +18,23 @@ function Get-WingetInstalledVersion([string]$Exe, [string]$Id, [ref]$Absent) {
     # Empty output may also mean a catalog error or truncated columns.
     if ($Absent) { $Absent.Value = $LASTEXITCODE -eq 0x8A150014 }
     if (!$output) { return }
+    ConvertFrom-DevToolsWingetList $output $Id
+}
+
+function ConvertFrom-DevToolsWingetList([string]$OutputText, [string]$Id) {
     $pattern = '(?m)^[^\r\n]*[ \t]+' + [regex]::Escape($Id) + '[ \t]+(?<version>[^\s]+)'
-    foreach ($match in [regex]::Matches($output, $pattern)) { $match.Groups['version'].Value }
+    foreach ($match in [regex]::Matches($OutputText, $pattern)) { $match.Groups['version'].Value }
 }
 
 function Get-WingetCatalogVersion([string]$Exe, [string]$Id) {
     # `show --versions` lists the latest release first, independently of the display language.
     $output = Get-WingetOutput $Exe @('show', '--id', $Id, '--exact', '--source', 'winget', '--versions', '--accept-source-agreements', '--disable-interactivity')
     if (!$output) { return }
-    $match = [regex]::Match($output, '(?m)^[ \t]*-{3,}[ \t]*\r?\n[ \t]*(?<version>\d[^\s]*)[ \t]*\r?$')
+    ConvertFrom-DevToolsWingetCatalog $output
+}
+
+function ConvertFrom-DevToolsWingetCatalog([string]$OutputText) {
+    $match = [regex]::Match($OutputText, '(?m)^[ \t]*-{3,}[ \t]*\r?\n[ \t]*(?<version>\d[^\s]*)[ \t]*\r?$')
     if ($match.Success) { return $match.Groups['version'].Value }
 }
 
@@ -52,4 +60,55 @@ function Test-VersionAtLeast([string]$Installed, [string]$Required) {
     $current = ConvertTo-ComparableVersion $Installed
     $target = ConvertTo-ComparableVersion $Required
     return ($null -ne $current -and $null -ne $target -and $current -ge $target)
+}
+
+function Install-DevToolsPackage([hashtable]$Context, [string]$Exe, [string]$Id, [string[]]$Extra = @()) {
+    $inventory = $Context.Owned
+    $preExisting = $Context.Existing
+    $previousState = $Context.Marker
+    $resolvedWingetVersions = $Context.Versions
+    $RunContext = $Context.Run
+    $absent = $false
+    $installed = @(Get-WingetInstalledVersion $Exe $Id ([ref]$absent))
+    if ($installed.Count -and !$inventory.ContainsKey($Id) -and $null -ne $preExisting) { $preExisting[$Id] = $true }
+    if ($absent -and $null -ne $preExisting) {
+        $preExisting.Remove($Id)
+        $inventory.Remove($Id)
+        if ($previousState.AdoptedPackages) {
+            $previousState.AdoptedPackages = @($previousState.AdoptedPackages | Where-Object { $_ -ne $Id })
+        }
+    }
+    $target = Get-WingetCatalogVersion $Exe $Id
+    if (!$target) { Write-Warning "Cannot resolve $Id version."; return $false }
+    $build = $Id -eq $Context.BuildId
+    foreach ($current in $installed) {
+        if (Test-VersionAtLeast $current $target) {
+            if ($build -and !(Test-DevToolsCompiler)) {
+                Write-Warning 'Add the C++ workload to the existing Build Tools instance in Visual Studio Installer.'
+                return $false
+            }
+            $resolvedWingetVersions[$Id] = $current
+            Write-Host "$Id $current is current."
+            return $true
+        }
+    }
+    $wgArgs = @('install', '--id', $Id, '--exact', '--source', 'winget', '--scope', 'machine',
+        '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    if ($target) { $wgArgs += @('--version', $target) }
+    # Out-Host: keep winget output out of the function's return value (true/false).
+    $wgArgs += $Extra
+    & $Exe @wgArgs | Out-Host
+    $installedExit = $LASTEXITCODE
+    if ($installedExit -eq 3010 -and $RunContext.Operation) { $RunContext.Operation.Restart = $true }
+    if ($installedExit -ne 3010 -and $installedExit -notin @(0, -1978335135, -1978335189)) { Write-Warning "Check installation of $Id (exit $LASTEXITCODE)"; return $false }
+    $after = @(Get-WingetInstalledVersion $Exe $Id | Where-Object { Test-VersionAtLeast $_ $target })
+    if ($absent -and $after.Count -and $installedExit -in 0,3010) {
+        $inventory[$Id] = $true
+    }
+    if (!$after.Count -or ($build -and !(Test-DevToolsCompiler))) {
+        Write-Warning "Could not verify $Id after installation."
+        return $false
+    }
+    $resolvedWingetVersions[$Id] = $after[0]
+    $true
 }

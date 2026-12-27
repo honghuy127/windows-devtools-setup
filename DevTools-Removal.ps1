@@ -1,7 +1,11 @@
 #Requires -Version 5.1
+# Older installed entry points may still dot-source this file after a selective kit refresh.
+if ($ExecutionContext.SessionState.Module.Name -ne 'DevTools.State') {
+    Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
+    return
+}
 # Common removal helpers. User work is queued under the administrator-owned kit and runs with each user's token.
 $DevToolsRoot = 'C:\DevTools'
-Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
 
 $DevToolsRemovalQueue = Join-Path $DevToolsRoot '.user-uninstall.json'
 $DevToolsRemovalRunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
@@ -70,8 +74,7 @@ function Remove-DevToolsManagedBlock([string]$Base, [string]$Relative) {
 
 function Get-DevToolsUserRemovals {
     if (Test-Path -LiteralPath $DevToolsRemovalQueue -PathType Leaf) {
-        $queue = Get-Content -LiteralPath $DevToolsRemovalQueue -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($queue.Version -ne 1) { throw 'Unsupported pending user uninstall format.' }
+        $queue = Read-DevToolsState $DevToolsRemovalQueue Queue
         $queue.Operations | Where-Object { $_ }
     }
 }
@@ -104,9 +107,15 @@ function Get-DevToolsProfileSids {
     Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object {
         $sid = $_.PSChildName
         if ($sid -notmatch '^S-1-(5-21|12-1)-') { return }
-        $profile = [Environment]::ExpandEnvironmentVariables([string](Get-ItemProperty -LiteralPath $_.PSPath).ProfileImagePath)
-        if ($profile -and (Test-Path -LiteralPath $profile -PathType Container)) { $sid }
+        $profilePath = [Environment]::ExpandEnvironmentVariables([string](Get-ItemProperty -LiteralPath $_.PSPath).ProfileImagePath)
+        if ($profilePath -and (Test-Path -LiteralPath $profilePath -PathType Container)) { $sid }
     }
+}
+
+function Test-DevToolsTaskResult($Task, $Info, $Started, $Description) {
+    if ($Task.State -in 'Running','Queued' -or $Info.LastRunTime -lt $Started.AddSeconds(-2)) { return $false }
+    if ($Info.LastTaskResult -ne 0) { throw "$Description returned $($Info.LastTaskResult). See the user's DevTools logs in LocalAppData." }
+    return $true
 }
 
 function Invoke-DevToolsConsoleTask([string]$TaskName, [string]$ScriptPath, [string]$Description, [switch]$Repair) {
@@ -134,10 +143,9 @@ function Invoke-DevToolsConsoleTask([string]$TaskName, [string]$ScriptPath, [str
             Start-Sleep -Seconds 2
             $task = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName
             $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $TaskName
-            $finished = $info.LastRunTime -ge $started.AddSeconds(-2) -and $task.State -notin @('Running', 'Queued')
+            $finished = Test-DevToolsTaskResult $task $info $started $Description
         } until ($finished -or (Get-Date) -ge $deadline)
         if (!$finished) { Write-Host "$Description is continuing in the user session."; return }
-        if ($info.LastTaskResult -ne 0) { throw "$Description returned $($info.LastTaskResult). See the user's DevTools logs in LocalAppData." }
         Write-Host "$Description completed for $user."
     } finally {
         $task = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue

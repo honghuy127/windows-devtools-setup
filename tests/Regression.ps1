@@ -2,7 +2,6 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $module = Import-Module (Join-Path $repo 'DevTools.State.psm1') -Force -PassThru
-. (Join-Path $repo 'Winget-Helpers.ps1')
 . (Join-Path $repo 'DevTools-Catalog.ps1')
 function Assert-Result($Actual, $Expected, $Label) {
     if ($Actual -cne $Expected) { throw "$Label expected '$Expected', received '$Actual'" }
@@ -124,15 +123,8 @@ try {
     Assert-Result @(Get-DevToolsRemovalIds @('A','B') $null $true).Count 2 'explicit removal'
     Assert-Result (Test-VersionAtLeast '1.12' '1.9.0') $true 'numeric versions'
 
-    # Extract just the function under test without running the elevated entry point.
-    $errors = $null
-    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo 'Setup-DevTools.ps1'), [ref]$null, [ref]$errors)
-    if ($errors) { throw $errors[0] }
-    $definition = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-WingetPackage' }, $true)
-    . ([scriptblock]::Create($definition.Extent.Text))
-    $code = $ast.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -like 'import sys;*sys.base_prefix*' }, $true).Value
-    $result = @(& python -I -c $code)
-    Assert-Result $LASTEXITCODE 0 'Python version command'
+    $result = (Get-DevToolsPythonDetails 'python') -split '\r?\n'
+    Assert-Result ($result[0] -match '^\d+\.\d+\.\d+$') $true 'Python version command'
     Assert-Result $result.Count 2 'Python version and prefix'
 
     $fake = Join-Path $work 'winget.cmd'
@@ -158,29 +150,30 @@ echo ok>"%~dp0installed"
 if exist "%~dp0restart" exit /b 3010
 exit /b 0
 '@
-    $WingetOkCodes = @(0)
     $resolvedWingetVersions = @{}
     $inventory = @{}
     $preExisting = @{}
-    Assert-Result (Install-WingetPackage $fake Test.Tool) $true 'install and verify'
+    $context = @{ Owned = $inventory; Existing = $preExisting; Versions = $resolvedWingetVersions; BuildId = $DevToolsBuildToolsId }
+    Assert-Result (Install-DevToolsPackage $context $fake Test.Tool) $true 'install and verify'
     Assert-Result $inventory.ContainsKey('Test.Tool') $true 'confirmed new package'
     $inventory.Clear()
-    Assert-Result (Install-WingetPackage $fake Test.Tool) $true 'reuse current'
+    Assert-Result (Install-DevToolsPackage $context $fake Test.Tool) $true 'reuse current'
     Assert-Result $inventory.Count 0 'existing package preserved'
     Assert-Result $preExisting.ContainsKey('Test.Tool') $true 'existing package inventoried'
     [IO.File]::Delete($flag)
     Set-Content -LiteralPath (Join-Path $work 'unknown') -Value '1'
-    Assert-Result (Install-WingetPackage $fake Test.Tool) $true 'initial inventory unavailable'
+    Assert-Result (Install-DevToolsPackage $context $fake Test.Tool) $true 'initial inventory unavailable'
     Assert-Result $inventory.Count 0 'unknown ownership preserved'
     [IO.File]::Delete($flag)
     $RunContext = @{ Operation = @{ Restart = $false } }
+    $context.Run = $RunContext
     Set-Content -LiteralPath (Join-Path $work 'restart') -Value '1'
-    Assert-Result (Install-WingetPackage $fake Test.Tool) $true 'verified after restart request'
+    Assert-Result (Install-DevToolsPackage $context $fake Test.Tool) $true 'verified after restart request'
     Assert-Result $RunContext.Operation.Restart $true 'restart flag'
     [IO.File]::Delete($flag)
     Set-Content -LiteralPath (Join-Path $work 'fail') -Value '1'
     $resolvedWingetVersions.Clear()
-    Assert-Result (Install-WingetPackage $fake Test.Tool) $false 'failed installer'
+    Assert-Result (Install-DevToolsPackage $context $fake Test.Tool) $false 'failed installer'
     Assert-Result $resolvedWingetVersions.Count 0 'failed version excluded'
     Assert-Result (@(Get-DevToolsCompletedFamilies @('Development','Documents') @('Documents')) -join ',') Development 'only successful families cancel pending operations'
     Assert-Result @(Get-DevToolsCompletedFamilies @('Documents') @('Documents')).Count 0 'failed reinstall retains pending operations'
@@ -192,7 +185,7 @@ exit /b 0
     $source = $source.Replace('#Requires -RunAsAdministrator','').Replace('C:\DevTools', $work)
     Set-Content -LiteralPath $wrapper -Value $source -Encoding UTF8
     Copy-Item -LiteralPath (Join-Path $repo 'DevTools-Catalog.ps1') -Destination $work
-    foreach ($item in 'DevTools-Removal.ps1','DevTools.State.psm1','DevTools.Settings.ps1','DevTools.Lifecycle.ps1') {
+    foreach ($item in (Get-DevToolsModuleFiles)) {
         Copy-Item -LiteralPath (Join-Path $repo $item) -Destination $work
     }
     $engine = (Get-Process -Id $PID).Path
@@ -215,9 +208,14 @@ exit /b 0
         $script:registryFixture | Add-Member ScriptMethod GetValueNames { 'FixtureValue' }
         $script:registryFixture | Add-Member ScriptMethod GetValueKind { $this.Kind }
         $script:registryFixture | Add-Member ScriptMethod GetValue { $this.Data }
-        function script:Get-Item { param($LiteralPath) $script:registryFixture }
+        function script:Get-Item {
+            param($LiteralPath)
+            if (!$LiteralPath) { throw 'Missing fixture path' }
+            $script:registryFixture
+        }
         function script:New-ItemProperty {
             param($LiteralPath,$Name,$PropertyType,$Value,[switch]$Force)
+            if (!$LiteralPath -or !$Force -or $Name -ne 'FixtureValue') { throw 'Unexpected fixture write' }
             $script:registryFixture.Kind = $PropertyType
             $script:registryFixture.Data = $Value
         }

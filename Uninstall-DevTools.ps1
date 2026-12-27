@@ -21,7 +21,7 @@ Examples
 param(
     [switch]$Interactive,
     [switch]$NonInteractive,
-    [ValidateSet('Development','Documents','AgentEnv','AgentInstructions','Claude','Codex','AntigravityCLI','AntigravityApp','BuildTools','SharedCore')]
+    [ValidateSet('Development','Documents','AgentEnv','AgentInstructions','Claude','Codex','ClaudeCLI','CodexCLI','AntigravityCLI','AntigravityApp','BuildTools','SharedCore')]
     [string[]]$Components = @(),
     [switch]$RemovePreExistingPackages,
     [switch]$RemoveSettings,
@@ -31,116 +31,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'DevTools-Catalog.ps1')
-. (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
 $labels = [ordered]@{}
 foreach ($key in $DevToolsComponentLabels.Keys) { $labels[$key] = $DevToolsComponentLabels[$key] }
 $labels.AgentEnv = 'Shared Python agent environment (keep shared Chromium cache)'
 $labels.AgentInstructions = 'DevTools managed agent instructions'
+$labels.ClaudeCLI = 'Claude Code CLI (current account only, keep settings)'
+$labels.CodexCLI = 'Codex CLI (current account only, keep settings)'
 $labels.SharedCore = 'Shared uv and Python (requires removing the agent environment)'
 $settingFamilies = @('Development','Documents','Claude','Codex','AntigravityCLI','AntigravityApp','SharedCore')
-
-function Select-UninstallComponents([System.Collections.IDictionary]$Labels, [string[]]$Selected, [string[]]$Settings) {
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'DevTools Uninstall'
-    $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
-    $form.MaximizeBox = $false
-    $form.MinimizeBox = $false
-    $form.AutoScaleMode = 'Font'
-    $form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-    $form.ClientSize = New-Object System.Drawing.Size(860, 480)
-    $layout = New-Object System.Windows.Forms.TableLayoutPanel
-    $layout.Dock = 'Fill'
-    $layout.Padding = New-Object System.Windows.Forms.Padding(18)
-    $layout.ColumnCount = 1
-    $layout.RowCount = 4
-    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
-    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
-    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
-    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
-    $form.Controls.Add($layout)
-    $title = New-Object System.Windows.Forms.Label
-    $title.Text = 'Choose tool families to remove'
-    $title.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
-    $title.AutoSize = $true
-    $layout.Controls.Add($title, 0, 0)
-    $description = New-Object System.Windows.Forms.Label
-    $description.Text = "Select Remove settings only for families whose personal configuration should be deleted.`r`nUser-level removals run in each existing user's session. Shared caches and models are kept."
-    $description.AutoSize = $true
-    $description.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 12)
-    $layout.Controls.Add($description, 0, 1)
-    $grid = New-Object System.Windows.Forms.DataGridView
-    $grid.Dock = 'Fill'
-    $grid.AllowUserToAddRows = $false
-    $grid.AllowUserToDeleteRows = $false
-    $grid.AllowUserToResizeRows = $false
-    $grid.RowHeadersVisible = $false
-    $grid.SelectionMode = 'CellSelect'
-    $grid.AutoSizeRowsMode = 'AllCells'
-    $removeColumn = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $removeColumn.HeaderText = 'Remove'
-    $removeColumn.Width = 82
-    $settingsColumn = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
-    $settingsColumn.HeaderText = 'Remove settings'
-    $settingsColumn.Width = 132
-    $familyColumn = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
-    $familyColumn.HeaderText = 'Tool family'
-    $familyColumn.AutoSizeMode = 'Fill'
-    $familyColumn.ReadOnly = $true
-    foreach ($column in @($removeColumn, $settingsColumn, $familyColumn)) { [void]$grid.Columns.Add($column) }
-    foreach ($key in $Labels.Keys) {
-        $index = $grid.Rows.Add(($Selected -contains $key), ($Settings -contains $key), $Labels[$key])
-        $grid.Rows[$index].Tag = $key
-        if ($key -notin $settingFamilies) {
-            $grid.Rows[$index].Cells[1].ReadOnly = $true
-            $grid.Rows[$index].Cells[1].Style.BackColor = [Drawing.SystemColors]::Control
-        }
-    }
-    $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { [void]$grid.CommitEdit([Windows.Forms.DataGridViewDataErrorContexts]::Commit) } })
-    $grid.Add_CellValueChanged({
-        param($sender, $eventArgs)
-        if ($eventArgs.RowIndex -lt 0) { return }
-        $row = $grid.Rows[$eventArgs.RowIndex]
-        if ($eventArgs.ColumnIndex -eq 1 -and $row.Cells[1].Value) { $row.Cells[0].Value = $true }
-        elseif ($eventArgs.ColumnIndex -eq 0 -and !$row.Cells[0].Value) { $row.Cells[1].Value = $false }
-    })
-    $layout.Controls.Add($grid, 0, 2)
-    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
-    $buttons.AutoSize = $true
-    $buttons.Dock = 'Fill'
-    $buttons.FlowDirection = 'RightToLeft'
-    $buttons.WrapContents = $false
-    $buttons.Padding = New-Object System.Windows.Forms.Padding(0, 10, 0, 0)
-    $remove = New-Object System.Windows.Forms.Button
-    $remove.Text = 'Uninstall selected'
-    $remove.AutoSize = $true
-    $remove.DialogResult = 'OK'
-    $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = 'Cancel'
-    $cancel.AutoSize = $true
-    $cancel.DialogResult = 'Cancel'
-    $all = New-Object System.Windows.Forms.Button
-    $all.Text = 'Select all'
-    $all.AutoSize = $true
-    $all.Add_Click({ foreach ($row in $grid.Rows) { $row.Cells[0].Value = $true } })
-    $none = New-Object System.Windows.Forms.Button
-    $none.Text = 'Clear all'
-    $none.AutoSize = $true
-    $none.Add_Click({ foreach ($row in $grid.Rows) { $row.Cells[0].Value = $false; $row.Cells[1].Value = $false } })
-    $buttons.Controls.AddRange(@($remove, $cancel, $none, $all))
-    $layout.Controls.Add($buttons, 0, 3)
-    $form.AcceptButton = $remove
-    $form.CancelButton = $cancel
-    try {
-        if ($form.ShowDialog() -ne 'OK') { return [pscustomobject]@{ Accepted = $false; Components = @(); Settings = @() } }
-        [void]$grid.EndEdit()
-        $chosen = @($grid.Rows | Where-Object { $_.Cells[0].Value -or $_.Cells[1].Value } | ForEach-Object Tag)
-        $clean = @($grid.Rows | Where-Object { $_.Cells[1].Value } | ForEach-Object Tag)
-        [pscustomobject]@{ Accepted = $true; Components = $chosen; Settings = $clean }
-    } finally { $form.Dispose() }
-}
 
 function Remove-MachinePaths([string[]]$Paths) {
     $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
@@ -209,11 +108,8 @@ function Remove-SharedCore([bool]$CleanSettings) {
     foreach ($file in @(Get-ChildItem -LiteralPath $bin -File -Filter 'python3.*.exe' -ErrorAction SilentlyContinue | Where-Object Name -match '^python3\.\d+\.exe$')) { Remove-DevToolsFile $DevToolsRoot (Join-Path 'bin' $file.Name) }
     Remove-DevToolsDirectory $DevToolsRoot 'python'
     if ($CleanSettings) {
-        $variables = @{
-            UV_CACHE_DIR = 'cache\uv'; HF_HUB_CACHE = 'cache\huggingface'; HF_XET_CACHE = 'cache\huggingface-xet'
-            TORCH_HOME = 'cache\torch'; PLAYWRIGHT_BROWSERS_PATH = 'cache\playwright'
-        }
-        foreach ($name in $variables.Keys) { Remove-MachineVariable $name (Join-Path $DevToolsRoot $variables[$name]) }
+        $variables = Get-DevToolsCacheMap $DevToolsRoot
+        foreach ($name in $variables.Keys) { Remove-MachineVariable $name $variables[$name] }
         Remove-MachineVariable 'UV_LINK_MODE' 'hardlink'
         Remove-MachineVariable 'PIP_REQUIRE_VIRTUALENV' '1'
         Remove-MachineVariable 'PYTHONUTF8' '1'
@@ -230,7 +126,7 @@ $selected = @($Components | Select-Object -Unique)
 $clean = if ($RemoveSettings) { @($selected | Where-Object { $_ -in $settingFamilies }) } else { @($SettingsFor | Select-Object -Unique) }
 if (@($clean | Where-Object { $_ -notin $selected }).Count) { throw 'SettingsFor must contain only selected components.' }
 if ($showSelector) {
-    $choice = Select-UninstallComponents $labels $selected @($clean)
+    $choice = Select-DevToolsRemoval $labels $selected @($clean) $settingFamilies
     if (!$choice.Accepted) { Write-Host 'Uninstallation cancelled.'; return }
     $selected = @($choice.Components)
     $clean = @($choice.Settings)
@@ -242,10 +138,16 @@ $operation = $null
 try {
 Assert-DevToolsRoot
 $marker = Join-Path $DevToolsRoot '.devtools-managed'
-$state = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+$state = Read-DevToolsState $marker Marker
 if ($selected -contains 'SharedCore' -and (Test-Path -LiteralPath (Join-Path $DevToolsRoot 'envs\agent') -PathType Container) -and $selected -notcontains 'AgentEnv') { throw 'Select AgentEnv along with SharedCore because the shared venv depends on Python.' }
 $summary = "Remove: $($selected -join ', ')`r`nRemove settings: $(if ($clean.Count) { $clean -join ', ' } else { 'none' })"
 if ($RemovePreExistingPackages) { $summary += " (including pre-existing WinGet packages)" }
+$cliFamilies = @('ClaudeCLI','CodexCLI')
+$hasCli = @($selected | Where-Object { $_ -in $cliFamilies }).Count -gt 0
+if ($hasCli) {
+    $caller = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $summary += [Environment]::NewLine + "Claude Code / Codex CLI selections remove independent installations for $($caller.Name) only. Close CLI sessions first."
+}
 if ($showSelector -and !$WhatIfPreference) {
     $notice = "$summary`r`n`r`nClose the selected apps first. Other user accounts will finish user-level removal when they sign in. Clean MSIX removal deletes the application's container, which can include local sessions. Continue?"
     if ([Windows.Forms.MessageBox]::Show($notice, 'Confirm DevTools removal', 'YesNo', 'Warning') -ne 'Yes') { Write-Host 'Uninstallation cancelled.'; return }
@@ -253,6 +155,7 @@ if ($showSelector -and !$WhatIfPreference) {
 if (!$PSCmdlet.ShouldProcess('DevTools installation and selected existing user profiles', $summary)) { return }
 
 $options = [ordered]@{ Settings = @($clean | Sort-Object); IncludeExisting = [bool]$RemovePreExistingPackages }
+if ($hasCli) { $options.CliSid = $caller.User.Value }
 $operation = Start-DevToolsOperation $DevToolsRoot Uninstall $selected $options
 if (!$operation) { exit 3 }
 Backup-DevToolsMarker $marker $state
@@ -261,7 +164,8 @@ Backup-DevToolsMarker $marker $state
 $kit = Get-DevToolsChildPath $DevToolsRoot 'setup'
 if (!(Test-Path -LiteralPath $kit -PathType Container)) { New-Item -ItemType Directory -Path $kit | Out-Null }
 if ($PSScriptRoot -ine $kit) {
-    foreach ($file in @('DevTools.Lifecycle.ps1','DevTools.Settings.ps1','DevTools.State.psm1','Uninstall-UserTools.ps1','DevTools-Removal.ps1','Uninstall-DevTools.ps1','DevTools-Catalog.ps1','Winget-Helpers.ps1','Install-DesktopApps.ps1')) {
+    $helperFiles = @(Get-DevToolsModuleFiles) + @('Uninstall-UserTools.ps1','Uninstall-DevTools.ps1','DevTools-Catalog.ps1','Install-DesktopApps.ps1')
+    foreach ($file in $helperFiles) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $kit -Force
     }
 }
@@ -323,10 +227,12 @@ foreach ($family in @($selected | Where-Object { $_ -ne 'SharedCore' }) + @($sel
             $state | Add-Member -NotePropertyName PythonVersion -NotePropertyValue '' -Force
         }
 
-        $needsUserWork = $family -in @('Claude','Codex','AntigravityApp','AgentInstructions') -or ($clean -contains $family -and $family -in @('Development','Documents','AntigravityCLI','SharedCore'))
-        if ($needsUserWork -and $sids.Count) {
-            $pending = @($pending | Where-Object { $_.Family -ne $family })
-            $pending += [pscustomobject]@{ Family = $family; Id = $operation.Id; RemoveSettings = ($clean -contains $family); Sids = @($sids) }
+        $isCli = $family -in $cliFamilies
+        $targets = if ($isCli) { $caller.User.Value } else { $sids }
+        $needsUserWork = $isCli -or $family -in @('Claude','Codex','AntigravityApp','AgentInstructions') -or ($clean -contains $family -and $family -in @('Development','Documents','AntigravityCLI','SharedCore'))
+        if ($needsUserWork -and $targets) {
+            $pending = @($pending | Where-Object { $_.Family -ne $family -or ($isCli -and $_.Sids -notcontains $targets) })
+            $pending += [pscustomobject]@{ Family = $family; Id = $operation.Id; RemoveSettings = ($clean -contains $family); Sids = @($targets) }
             Set-DevToolsUserRemovals $pending
         }
         $state | Add-Member -NotePropertyName ToolFamilies -NotePropertyValue @($managed | Sort-Object -Unique) -Force

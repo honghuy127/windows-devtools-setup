@@ -10,7 +10,7 @@ recorded in %LOCALAPPDATA%\DevTools\Antigravity-install.log.
 [CmdletBinding()]
 param([switch]$Check, [switch]$Launch)
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'Winget-Helpers.ps1')
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
 
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $defaultExe = Join-Path $localAppData 'Programs\Antigravity\Antigravity.exe'

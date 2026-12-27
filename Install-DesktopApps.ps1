@@ -30,8 +30,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-. (Join-Path $PSScriptRoot 'Winget-Helpers.ps1')
-. (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
+Import-Module (Join-Path $PSScriptRoot 'DevTools.State.psm1')
 
 $scriptLock = Enter-DevToolsLock
 try {
@@ -49,7 +48,7 @@ $runName = 'DevToolsAntigravityApp'
 $taskName = 'DevTools-AntigravityInstall'
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Antigravity (DevTools).lnk'
 $failed = @()
-$previous = if (Test-Path -LiteralPath $stateFile) { Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json }
+$previous = if (Test-Path -LiteralPath $stateFile) { Read-DevToolsState $stateFile Desktop }
 $provisioned = @($previous.Packages | Where-Object { $_ })
 $requested = @($provisioned + @($previous.RequestedPackages | Where-Object { $_ }) | Sort-Object -Unique)
 $antigravityRequested = [bool]$previous.AntigravityApp
@@ -72,23 +71,6 @@ function Save-DesktopState {
         AntigravityInstallerArchitecture = $antigravityArch
     })
 }
-
-function Get-Provisioned([string]$Package) {
-    Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $Package |
-        Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
-}
-function Read-MsixIdentity([string]$Path) {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
-    try {
-        $entry = $zip.GetEntry('AppxManifest.xml')
-        if (!$entry) { $entry = $zip.GetEntry('AppxMetadata/AppxBundleManifest.xml') }
-        $reader = [IO.StreamReader]::new($entry.Open())
-        try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Close() }
-    } finally { $zip.Dispose() }
-    $manifest.DocumentElement.Identity
-}
-
 
 if ($Remove) {
     foreach ($app in $Apps) {
@@ -122,7 +104,7 @@ foreach ($app in $Apps) {
     $requested += $app.Package
     $tmp = $null
     try {
-        $current = Get-Provisioned $app.Package
+        $current = Get-DevToolsProvisionedPackage $app.Package
         $targetVersion = if ($winget) { Get-WingetCatalogVersion $winget $app.WingetId }
         if ($current -and (Test-VersionAtLeast $current.Version $targetVersion)) {
             Write-Host "$($app.Package) $($current.Version) is already provisioned (requested: $targetVersion). Skipping download."
@@ -150,10 +132,10 @@ foreach ($app in $Apps) {
         if (!$msix) { throw 'winget did not return an MSIX installer' }
         $sig = Get-AuthenticodeSignature -LiteralPath $msix.FullName
         if ($sig.Status -ne 'Valid') { throw "MSIX signature is $($sig.Status)" }
-        $id = Read-MsixIdentity $msix.FullName
+        $id = Read-DevToolsMsixIdentity $msix.FullName
         if ($id.Name -ne $app.Package) { throw "MSIX is '$($id.Name)', expected '$($app.Package)'" }
 
-        $current = Get-Provisioned $app.Package
+        $current = Get-DevToolsProvisionedPackage $app.Package
         if ($current -and [version]$current.Version -ge [version]$id.Version) {
             Write-Host "$($app.Package) $($current.Version) is already provisioned."
         } else {

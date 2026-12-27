@@ -8,6 +8,8 @@ If several people or agents use the same machine, they can share Python, develop
 
 [Get started](#get-started) · [Update tools](#install-a-missing-tool-or-update-your-setup) · [Uninstall](#uninstall-tools) · [Troubleshooting](#troubleshooting)
 
+[Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Health report](docs/troubleshooting.md) · [Migration](docs/migration.md) · [Removal](docs/uninstall.md) · [Recovery](docs/recovery.md) · [Architecture](docs/architecture.md) · [Testing](docs/testing.md)
+
 ## Get started
 
 You need Windows 10 or 11, an administrator account, [WinGet](https://learn.microsoft.com/windows/package-manager/winget/) (included with App Installer), and internet access for downloads. The kit supports x64 and ARM64, provided the selected packages have compatible installers.
@@ -172,6 +174,8 @@ Close the selected apps, open the repository folder in an administrator PowerShe
 .\Uninstall-DevTools.ps1
 ```
 
+**Codex CLI** and **Claude Code CLI** are separate from the desktop apps. Select each CLI explicitly or preview both with `.\Uninstall-DevTools.ps1 -Components CodexCLI,ClaudeCLI -WhatIf`. These options apply only to the Windows account running the uninstaller and keep personal settings. See [supported installations](docs/uninstall.md#command-line-tools).
+
 The uninstall window begins with all boxes unchecked. Select **Remove** for the families you want to uninstall. Select **Remove settings** for the families whose personal settings you also want to delete.
 
 If you want to preview changes before removing anything, use `-WhatIf`.
@@ -254,6 +258,19 @@ For other selected settings, the cleanup is limited to known configuration files
 
 The tool removes the managed instruction block when you choose AgentInstructions. Personal text in those instruction files is kept. It also removes the PATH entries for the shared Python tools when you remove their environment.
 
+## Read-only inventory
+
+Run `.\Get-DevToolsInventory.ps1 -Scope Health` in a standard shell to check the local installation without starting WinGet or executing installed packages. Add `-IncludeCacheSize` for a potentially slow scan of shared cache and model folders. The default scope remains `Packages` for compatibility. `All` combines the health snapshot with WinGet results.
+
+```powershell
+.\Get-DevToolsInventory.ps1 -Scope Health -Format Object |
+    Where-Object Status -in 'Missing','MachineDrift','SessionDrift','Incomplete','Pending','Unreadable'
+.\Get-DevToolsInventory.ps1 -Scope All -Format Json |
+    Set-Content -LiteralPath .\devtools-inventory.json -Encoding UTF8
+```
+
+See [report interpretation](docs/troubleshooting.md) before sharing a report or taking corrective action.
+
 ## Troubleshooting
 
 **Antigravity does not appear in Start.** Sign out and back in, or try the shared **Antigravity (DevTools)** shortcut. To retry installation manually, run `C:\DevTools\setup\Install-AntigravityApp.ps1` in the affected user's non-elevated PowerShell. Its log is at `%LOCALAPPDATA%\DevTools\Antigravity-install.log`.
@@ -297,11 +314,10 @@ The lower-level scripts are available for targeted administration. `Setup-DevToo
 
 ### Testing the lifecycle
 
-Run these offline checks from a standard PowerShell session with Python and Git on PATH. CI runs both suites under Windows PowerShell 5.1 and PowerShell 7. The second suite uses separate processes to verify lock contention, interruption, conflict handling and retry. Run it when no DevTools maintenance is active.
+Run these offline checks from a standard PowerShell session with Python and Git on PATH. CI runs the regression, contract and process suites under Windows PowerShell 5.1 and PowerShell 7. The process suite uses separate processes to verify lock contention, interruption, conflict handling and retry. Run it when no DevTools maintenance is active.
 
 ```powershell
-.\tests\Regression.ps1
-.\tests\ProcessLifecycle.ps1
+.\tests\Run-Offline.ps1 -ReportDirectory $env:TEMP\devtools-checks
 ```
 
 For machine-level testing, use **Actions → Disposable Windows lifecycle → Run workflow** on `main`. This manual workflow uses three fresh GitHub-hosted Windows Server 2025 x64 runners. It downloads real tools and changes machine settings in those disposable VMs. The driver refuses an existing DevTools installation. Do not run the hosted driver on a workstation.

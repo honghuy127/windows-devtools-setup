@@ -99,12 +99,11 @@ foreach ($p in $targets) {
 }
 $stateFile = 'C:\DevTools\.devtools-managed'
 if ((Test-Path -LiteralPath $stateFile) -and (!$Remove -or !$Users.Count)) {
-    $state = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $state = Read-DevToolsState $stateFile Marker
     $state | Add-Member -NotePropertyName AgentInstructions -NotePropertyValue (!$Remove) -Force
     Write-DevToolsState $stateFile $state
 }
 if (!$Remove -and !$Users.Count) {
-    . (Join-Path $PSScriptRoot 'DevTools-Removal.ps1')
     Clear-DevToolsUserRemovals @('AgentInstructions')
 }
 Write-Host 'Done. New Claude Code / Codex / Antigravity sessions pick this up automatically (restart running sessions).'
